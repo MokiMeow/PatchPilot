@@ -18,6 +18,12 @@ not coordinate concurrent read-modify-write operations across processes.
 On Windows a short sharing conflict is retried. A sustained lock leaves the
 previous snapshot intact and surfaces the write error.
 
+With the opt-in Postgres mirror, a process sends saved snapshots in their local
+commit order. Hydration waits for queued writes from that process. If its most
+recent mirror failed, hydration reports the error and preserves local state.
+A hydrated file is committed locally without writing the same snapshot back
+to Postgres. This remains a single-writer architecture.
+
 Data flow:
 
 1. Add project.

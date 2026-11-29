@@ -44,16 +44,34 @@ function replaceSnapshot(source: string, destination: string): void {
   }
 }
 
+function normalizeState(state: unknown): PatchPilotState {
+  const defaults = emptyState();
+  if (typeof state !== "object" || state === null || Array.isArray(state)) {
+    throw new PatchPilotError("database_invalid", "The PatchPilot state must be a JSON object.", {}, 500);
+  }
+  const fields = state as Record<string, unknown>;
+  for (const [name, expected] of Object.entries(defaults)) {
+    const value = fields[name];
+    if (value === undefined) continue;
+    const compatible = Array.isArray(expected)
+      ? Array.isArray(value)
+      : typeof value === "object" && value !== null && !Array.isArray(value);
+    if (!compatible) {
+      throw new PatchPilotError("database_invalid", `The PatchPilot state field ${name} has an invalid type.`, {}, 500);
+    }
+  }
+  return { ...defaults, ...state } as PatchPilotState;
+}
+
 export class JsonDatabase {
   constructor(private filePath = dataFilePath()) {}
 
   read(): PatchPilotState {
-    const defaults = emptyState();
     let raw: string;
     try {
       raw = readFileSync(this.filePath, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaults;
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyState();
       throw new PatchPilotError("database_unreadable", "Could not read the PatchPilot state file.", {}, 500);
     }
     let state: unknown;
@@ -62,24 +80,18 @@ export class JsonDatabase {
     } catch {
       throw new PatchPilotError("database_invalid", "The PatchPilot state file contains invalid JSON.", {}, 500);
     }
-    if (typeof state !== "object" || state === null || Array.isArray(state)) {
-      throw new PatchPilotError("database_invalid", "The PatchPilot state must be a JSON object.", {}, 500);
-    }
-    const fields = state as Record<string, unknown>;
-    for (const [name, expected] of Object.entries(defaults)) {
-      const value = fields[name];
-      if (value === undefined) continue;
-      const compatible = Array.isArray(expected)
-        ? Array.isArray(value)
-        : typeof value === "object" && value !== null && !Array.isArray(value);
-      if (!compatible) {
-        throw new PatchPilotError("database_invalid", `The PatchPilot state field ${name} has an invalid type.`, {}, 500);
-      }
-    }
-    return { ...defaults, ...state } as PatchPilotState;
+    return normalizeState(state);
   }
 
   write(state: PatchPilotState): PatchPilotState {
+    const stored = this.restoreSnapshot(state);
+    // The local snapshot has committed before a Postgres mirror is queued.
+    mirrorStateToPostgres(stored);
+    return stored;
+  }
+
+  restoreSnapshot(input: unknown): PatchPilotState {
+    const state = normalizeState(input);
     const serialized = JSON.stringify(state, null, 2);
     mkdirSync(path.dirname(this.filePath), { recursive: true });
     const temporaryPath = `${this.filePath}.${nanoid(10)}.tmp`;
@@ -100,8 +112,6 @@ export class JsonDatabase {
       }
       throw error;
     }
-    // Durable mirror to Postgres when enabled (best-effort, never blocks).
-    mirrorStateToPostgres(state);
     return state;
   }
 
@@ -121,7 +131,7 @@ export async function hydrateFromPostgres(db = new JsonDatabase()): Promise<bool
   if (!postgresEnabled()) return false;
   const remote = await loadStateFromPostgres();
   if (!remote) return false;
-  db.write({ ...emptyState(), ...remote });
+  db.restoreSnapshot(remote);
   return true;
 }
 
