@@ -3,7 +3,7 @@ import path from "node:path";
 import { nanoid } from "nanoid";
 import { dataFilePath } from "./env";
 import { PatchPilotError } from "./errors";
-import { loadStateFromPostgres, mirrorStateToPostgres, postgresEnabled } from "./postgresStore";
+import { loadStateFromPostgres, mirrorStateToPostgres, postgresEnabled, type MirroredSnapshot } from "./postgresStore";
 import type { PatchPilotState } from "./types";
 
 export const emptyState = (): PatchPilotState => ({
@@ -67,6 +67,11 @@ export class JsonDatabase {
   constructor(private filePath = dataFilePath()) {}
 
   read(): PatchPilotState {
+    const { _patchpilotMirrorRevision: _revision, ...state } = this.readSnapshot();
+    return state;
+  }
+
+  private readSnapshot(): MirroredSnapshot {
     let raw: string;
     try {
       raw = readFileSync(this.filePath, "utf8");
@@ -80,18 +85,44 @@ export class JsonDatabase {
     } catch {
       throw new PatchPilotError("database_invalid", "The PatchPilot state file contains invalid JSON.", {}, 500);
     }
-    return normalizeState(state);
+    const snapshot: MirroredSnapshot = normalizeState(state);
+    if (snapshot._patchpilotMirrorRevision !== undefined &&
+        (typeof snapshot._patchpilotMirrorRevision !== "string" || !snapshot._patchpilotMirrorRevision)) {
+      throw new PatchPilotError("database_invalid", "The PatchPilot mirror revision has an invalid format.", {}, 500);
+    }
+    return snapshot;
   }
 
   write(state: PatchPilotState): PatchPilotState {
-    const stored = this.restoreSnapshot(state);
-    // The local snapshot has committed before a Postgres mirror is queued.
-    mirrorStateToPostgres(stored);
+    const enabled = postgresEnabled();
+    const { _patchpilotMirrorRevision: _revision, ...stored } = normalizeState(state) as MirroredSnapshot;
+    const snapshot = enabled || this.readSnapshot()._patchpilotMirrorRevision
+      ? { ...stored, _patchpilotMirrorRevision: nanoid() }
+      : stored;
+    // Commit the revision in the same replacement as the state. The remote
+    // copy must carry that exact revision before it can replace local data.
+    this.persistSnapshot(snapshot);
+    if (enabled) mirrorStateToPostgres(snapshot);
     return stored;
   }
 
-  restoreSnapshot(input: unknown): PatchPilotState {
-    const state = normalizeState(input);
+  restoreFromMirror(input: MirroredSnapshot | undefined): boolean {
+    const localRevision = this.readSnapshot()._patchpilotMirrorRevision;
+    if (localRevision && input?._patchpilotMirrorRevision !== localRevision) {
+      throw new PatchPilotError(
+        "database_mirror_diverged",
+        "Postgres does not contain the saved local revision. Local state was kept. Reconcile the snapshots before starting a writer.",
+        {},
+        409
+      );
+    }
+    if (!input) return false;
+    const { _patchpilotMirrorRevision: _revision, ...state } = normalizeState(input) as MirroredSnapshot;
+    this.persistSnapshot(state);
+    return true;
+  }
+
+  private persistSnapshot(state: MirroredSnapshot): void {
     const serialized = JSON.stringify(state, null, 2);
     mkdirSync(path.dirname(this.filePath), { recursive: true });
     const temporaryPath = `${this.filePath}.${nanoid(10)}.tmp`;
@@ -112,7 +143,6 @@ export class JsonDatabase {
       }
       throw error;
     }
-    return state;
   }
 
   update(mutator: (state: PatchPilotState) => void): PatchPilotState {
@@ -129,10 +159,7 @@ export class JsonDatabase {
  */
 export async function hydrateFromPostgres(db = new JsonDatabase()): Promise<boolean> {
   if (!postgresEnabled()) return false;
-  const remote = await loadStateFromPostgres();
-  if (!remote) return false;
-  db.restoreSnapshot(remote);
-  return true;
+  return db.restoreFromMirror(await loadStateFromPostgres());
 }
 
 export function id(prefix: string): string {

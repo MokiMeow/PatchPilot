@@ -2,6 +2,10 @@ import { getEnv } from "./env";
 import { redact } from "./redaction";
 import type { PatchPilotState } from "./types";
 
+export interface MirroredSnapshot extends PatchPilotState {
+  _patchpilotMirrorRevision?: string;
+}
+
 /**
  * Postgres durable persistence (opt-in). PatchPilot's store is synchronous and
  * file-backed. Postgres receives committed snapshots in a single JSONB
@@ -14,7 +18,7 @@ export function postgresEnabled(): boolean {
 }
 
 // pg is imported lazily so the dependency is never loaded on the default path.
-type PgPool = { query: (text: string, params?: unknown[]) => Promise<{ rows: Array<{ doc: PatchPilotState }> }>; end: () => Promise<void> };
+type PgPool = { query: (text: string, params?: unknown[]) => Promise<{ rows: Array<{ doc: MirroredSnapshot }> }>; end: () => Promise<void> };
 let poolPromise: Promise<PgPool> | undefined;
 let writeQueue = Promise.resolve();
 let latestWrite: Promise<void> | undefined;
@@ -40,7 +44,7 @@ async function getPool(): Promise<PgPool> {
   return poolPromise;
 }
 
-export async function saveStateToPostgres(state: PatchPilotState): Promise<void> {
+export async function saveStateToPostgres(state: MirroredSnapshot): Promise<void> {
   const snapshot = JSON.stringify(state);
   const save = writeQueue.then(async () => {
     const pool = await getPool();
@@ -54,7 +58,7 @@ export async function saveStateToPostgres(state: PatchPilotState): Promise<void>
   await save;
 }
 
-export async function loadStateFromPostgres(): Promise<PatchPilotState | undefined> {
+export async function loadStateFromPostgres(): Promise<MirroredSnapshot | undefined> {
   await latestWrite;
   const pool = await getPool();
   const result = await pool.query("SELECT doc FROM patchpilot_state WHERE id = 1");
@@ -72,7 +76,7 @@ export async function postgresStatus(): Promise<{ ok: boolean; hasState: boolean
 }
 
 /** Best-effort async mirror used as a write hook. Never throws into the caller. */
-export function mirrorStateToPostgres(state: PatchPilotState): void {
+export function mirrorStateToPostgres(state: MirroredSnapshot): void {
   if (!postgresEnabled()) return;
   void saveStateToPostgres(state).catch((error) => {
     // Durability is best-effort from the synchronous write path.

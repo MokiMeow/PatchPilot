@@ -19,10 +19,22 @@ On Windows a short sharing conflict is retried. A sustained lock leaves the
 previous snapshot intact and surfaces the write error.
 
 With the opt-in Postgres mirror, a process sends saved snapshots in their local
-commit order. Hydration waits for queued writes from that process. If its most
-recent mirror failed, hydration reports the error and preserves local state.
-A hydrated file is committed locally without writing the same snapshot back
-to Postgres. This remains a single-writer architecture.
+commit order. Each commit includes a revision in both copies. Hydration waits
+for queued writes from that process. Across restarts it also checks that Postgres
+has the saved local revision before replacing the file. If the revision differs
+or the remote row is missing, startup and `pnpm db:hydrate` stop and keep the
+local copy. Unreadable local state also stops hydration. A valid hydrated file
+is committed locally without writing the snapshot back to Postgres. Older
+snapshots with no revision still support hydration. Upgrade all processes that
+can access the same file together.
+
+If snapshots diverge, stop the writer and preserve both copies. Review the saved
+state and audit receipts to identify any unapplied local changes before choosing
+a recovery source. To recover from Postgres after making that choice, move the
+local file to an operator-owned backup location and run `pnpm db:hydrate`, then
+check the restored inventory and receipts before resuming work. The architecture
+supports one writer. The mirror cannot recover pending changes if the only local
+copy is lost before they reach Postgres.
 
 Data flow:
 

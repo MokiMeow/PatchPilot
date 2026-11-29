@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const driver = vi.hoisted(() => ({ query: vi.fn(), end: vi.fn() }));
 vi.mock("pg", () => ({
@@ -7,6 +10,15 @@ vi.mock("pg", () => ({
     end = driver.end;
   },
 }));
+vi.mock("../env", () => ({
+  getEnv: (name: string) => new Map([["PATCHPILOT_PERSIST_POSTGRES", "true"], ["DATABASE_URL", "fixture"]]).get(name),
+}));
+
+const roots: string[] = [];
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   vi.resetModules();
@@ -55,5 +67,42 @@ describe("Postgres mirror ordering", () => {
     expect(driver.end).toHaveBeenCalledOnce();
     await expect(saveStateToPostgres(emptyState())).resolves.toBeUndefined();
     expect(driver.query.mock.calls.filter(([sql]) => sql.startsWith("CREATE TABLE"))).toHaveLength(2);
+  });
+
+  it("keeps an unmirrored local commit across restart and accepts its acknowledged revision", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pp-mirror-restart-"));
+    roots.push(root);
+    const file = join(root, "state.json");
+    const { emptyState, hydrateFromPostgres, JsonDatabase } = await import("../database");
+    let remote: unknown = emptyState();
+    let intended: unknown;
+    driver.query.mockImplementation(async (sql: string, values?: [string]) => {
+      if (sql.startsWith("INSERT") && values) {
+        intended = JSON.parse(values[0]);
+        throw new Error("fixture commit failed");
+      }
+      return { rows: sql.startsWith("SELECT") && remote ? [{ doc: remote }] : [] };
+    });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const db = new JsonDatabase(file);
+    db.update((state) => { state.settings = { scannerToggles: { local: true } }; });
+    await expect(hydrateFromPostgres(db)).rejects.toThrow("fixture commit failed");
+    const committed = readFileSync(file, "utf8");
+
+    vi.resetModules();
+    const restarted = await import("../database");
+    const restartedDb = new restarted.JsonDatabase(file);
+    for (const stale of [remote, undefined]) {
+      remote = stale;
+      await expect(restarted.hydrateFromPostgres(restartedDb)).rejects.toMatchObject({ code: "database_mirror_diverged" });
+      expect(readFileSync(file, "utf8")).toBe(committed);
+    }
+    expect(restartedDb.read().settings?.scannerToggles).toEqual({ local: true });
+
+    remote = intended;
+    await expect(restarted.hydrateFromPostgres(restartedDb)).resolves.toBe(true);
+    expect(restartedDb.read()).toEqual(db.read());
+    expect(readFileSync(file, "utf8")).not.toContain("_patchpilotMirrorRevision");
+    expect(driver.query.mock.calls.filter(([sql]) => sql.startsWith("INSERT"))).toHaveLength(1);
   });
 });
