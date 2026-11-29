@@ -10,7 +10,7 @@
     "worker:queue": "pnpm --filter @patchpilot/worker dev",
     "worker:watch": "tsx scripts/watch-worker.ts",
     "verify:postgres": "tsx scripts/verify-postgres.ts",
-    "verify:queue": "tsx scripts/verify-queue.ts",
+    "verify:queue": "pnpm --filter @patchpilot/core exec tsx ../../scripts/verify-queue.ts",
     "db:status": "tsx scripts/db-status.ts",
     "db:hydrate": "tsx scripts/db-hydrate.ts",
     "verify:sbom": "tsx scripts/verify-sbom.ts",
