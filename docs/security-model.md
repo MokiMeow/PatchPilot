@@ -51,3 +51,13 @@ Do not use the hosted demo as a production approval service.
 Workspace copying rejects symbolic links rather than reading targets outside the
 approved source. Import collection skips symlinks and reports unknown reachability
 when inspection is incomplete. A missing literal import is never a safety proof.
+
+## Remediation patch provenance
+
+Local and GitHub remediation receipts record the SHA-256 of the generated patch
+inside the attestation statement. With the producer's HMAC key configured,
+`verifyAttestedPatch(statement, signature, patchBytes)` verifies the statement
+and the exact bytes of the original patch. Older statements remain verifiable
+with `verifyAttestation`. Unsigned statements provide a checksum only. The
+digest identifies the patch artifact and does not establish which commit was
+eventually pushed or merged.

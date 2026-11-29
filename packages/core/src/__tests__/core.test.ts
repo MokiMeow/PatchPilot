@@ -89,6 +89,7 @@ import {
   reachabilityForFinding,
   attestRemediation,
   verifyAttestation,
+  verifyAttestedPatch,
   attestationLine,
   sanitizeForLlmContext,
   classifyLlmOutput,
@@ -1804,6 +1805,23 @@ describe("provenance attestation", () => {
     const tampered = { ...att.statement, toVersion: "9.9.9" };
     expect(verifyAttestation(tampered, att.signature!)).toBe(false);
     vi.unstubAllEnvs();
+  });
+
+  it("binds the signed remediation statement to the exact patch bytes", () => {
+    vi.stubEnv("PATCHPILOT_ATTESTATION_SECRET", "test-attestation-secret");
+    try {
+      const patch = Buffer.from("patch\r\n");
+      const att = attestRemediation({ ...base, patch });
+      const legacy = attestRemediation(base);
+      expect(att.statement.patchSha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(verifyAttestedPatch(att.statement, att.signature!, patch)).toBe(true);
+      expect(verifyAttestedPatch(att.statement, att.signature!, Buffer.from("patch\n"))).toBe(false);
+      expect(verifyAttestedPatch(att.statement, "é".repeat(43), patch)).toBe(false);
+      expect(verifyAttestedPatch(legacy.statement, legacy.signature!, patch)).toBe(false);
+      expect(verifyAttestation(legacy.statement, legacy.signature!)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("falls back to APPROVAL_HMAC_SECRET when no dedicated secret", () => {

@@ -28,7 +28,7 @@
     "lint": "pnpm -r lint",
     "test": "pnpm --filter @patchpilot/core test && pnpm --filter @patchpilot/cli test",
     "scan:fixture": "pnpm --filter @patchpilot/core scan:fixture",
-    "verify:local-e2e": "tsx scripts/verify-local-e2e.ts",
+    "verify:local-e2e": "pnpm --filter @patchpilot/core exec tsx ../../scripts/verify-local-e2e.ts",
     "verify:python-e2e": "tsx scripts/verify-python-e2e.ts",
     "smoke:app": "node scripts/smoke-app.mjs",
     "verify:env-redaction": "tsx scripts/verify-env-redaction.ts",

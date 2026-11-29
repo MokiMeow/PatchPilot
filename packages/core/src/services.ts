@@ -883,6 +883,7 @@ export class PatchPilotService {
       // audit receipt so a reviewer can confirm the fix's origin.
       const validationOutcome: "passed" | "skipped" | "not_run" =
         validations.length === 0 ? "not_run" : validations.every((run) => run.status === "skipped_no_script") ? "skipped" : "passed";
+      const patchPath = writePatch(workspace, job.id, commitFiles);
       const attestation = attestRemediation({
         package: finding.packageName,
         ecosystem: finding.ecosystem,
@@ -892,6 +893,7 @@ export class PatchPilotService {
         validation: validationOutcome,
         vulnerabilityIds: [...vulnerability.cveIds, vulnerability.osvId].filter((v): v is string => Boolean(v)),
         changedFiles: commitFiles,
+        patch: readFileSync(patchPath),
         remediationJobId: job.id,
         agent: job.agent
       });
@@ -903,7 +905,6 @@ export class PatchPilotService {
         // this branch + opens the PR), then the merge waits for a second tap
         // (confirmMerge). The stashed patch is a fallback for confirmPush if the
         // workspace is gone. Works for any agent (codex / ollama / deterministic).
-        const patchPath = writePatch(workspace, job.id, commitFiles);
         commitAll(workspace, `fix(security): patch ${finding.packageName} vulnerability`, commitFiles);
         const receipt = createAuditReceipt(this.db, {
           projectId: project.id,
@@ -914,15 +915,14 @@ export class PatchPilotService {
           targetId: job.id,
           changedFiles: commitFiles,
           commandLogsRef: patchPath,
-          outputSummary: { confidence, lockfileDiff, attestation }
-        });
+          outputSummary: { confidence, lockfileDiff }
+        }, attestation);
         const body = prBody({ finding, vulnerability, validationRuns: validations, receiptId: receipt.id, confidence, changedFiles: commitFiles, attestation });
         this.updateJob(job.id, { workspacePath: workspace, branchName: job.branchName, baseBranch: project.githubDefaultBranch ?? "main", patchPath, prBody: body, status: "push_pending", finishedAt: now(), rollbackStatus: "available" });
         keepWorkspace = true;
         this.event("remediation", job.id, "github.push_pending", "info", "Fix validated; awaiting push approval.", { changedFiles: commitFiles.length });
         await this.trySendPushGate(job.id, project, finding, commitFiles.length);
       } else {
-        const patchPath = writePatch(workspace, job.id, commitFiles);
         this.updateJob(job.id, { patchPath, status: "pr_ready", finishedAt: now(), rollbackStatus: "not_available" });
         createAuditReceipt(this.db, {
           projectId: project.id,
@@ -933,8 +933,8 @@ export class PatchPilotService {
           targetId: job.id,
           changedFiles: commitFiles,
           commandLogsRef: patchPath,
-          outputSummary: { confidence, patchPath, lockfileDiff, attestation }
-        });
+          outputSummary: { confidence, patchPath, lockfileDiff }
+        }, attestation);
         await this.trySendApproval(job.id, project, finding);
       }
 
@@ -1337,7 +1337,7 @@ ${attestationLine(input.attestation)}
 ${JSON.stringify({ statement: input.attestation.statement, signature: input.attestation.signature, algorithm: input.attestation.algorithm }, null, 2)}
 \`\`\`
 
-Verify with \`verifyAttestation(statement, signature)\` using the same \`${input.attestation.keyId ?? "PATCHPILOT_ATTESTATION_SECRET"}\` secret.
+For a signed attestation, verify the original patch bytes with \`verifyAttestedPatch(statement, signature, patchBytes)\` using the same \`${input.attestation.keyId ?? "PATCHPILOT_ATTESTATION_SECRET"}\` secret.
 
 ## Audit receipt
 
