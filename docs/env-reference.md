@@ -116,7 +116,10 @@ missing/erroring sources are recorded separately from "not found".
 validation unless explicitly enabled).
 
 ## Test/advanced flags
-`PATCHPILOT_DISABLE_OSV_SCANNER` (force OSV-API path in tests),
+`PATCHPILOT_DISABLE_OSV_SCANNER` (force the OSV API path),
 `PATCHPILOT_SMOKE_BASE_URL` (smoke target), `PATCHPILOT_QUEUE_MODE`/
 `PATCHPILOT_WORKER_MODE` (`local` inline mode), `DATABASE_URL`/`REDIS_URL`
 (reserved for future adapters, not used by the local inline path).
+
+Scanner health and scan selection use `PATCHPILOT_SCANNER_OSV_SCANNER_PATH`
+when set. Health checks look for an executable file without running it.

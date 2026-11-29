@@ -5,7 +5,7 @@ import { z } from "zod";
 import { cvssBaseScore } from "./cvss";
 import type { Vulnerability } from "./types";
 import type { PackageManifest } from "./packageDetection";
-import { getEnv } from "./env";
+import { commandExists, getEnv, osvScannerCommand } from "./env";
 import { PatchPilotError } from "./errors";
 
 export interface NormalizedOsvFinding {
@@ -43,19 +43,8 @@ interface OsvVulnerability {
   severity?: Array<{ type: string; score: string }>;
 }
 
-function osvScannerBin(): string {
-  return getEnv("PATCHPILOT_SCANNER_OSV_SCANNER_PATH") ?? "osv-scanner";
-}
-
 export function osvScannerAvailable(): boolean {
-  if (getEnv("PATCHPILOT_DISABLE_OSV_SCANNER") === "true") return false;
-  const bin = osvScannerBin();
-  if (bin.includes("\\") || bin.includes("/")) return existsSync(bin);
-  const result = spawnSync(process.platform === "win32" ? "where.exe" : "command", process.platform === "win32" ? [bin] : ["-v", bin], {
-    encoding: "utf8",
-    shell: process.platform !== "win32"
-  });
-  return result.status === 0;
+  return getEnv("PATCHPILOT_DISABLE_OSV_SCANNER") !== "true" && commandExists(osvScannerCommand());
 }
 
 const advisorySchema = z.object({ id: z.string().min(1) }).passthrough();
@@ -123,7 +112,7 @@ export async function queryOsvFindings(projectPath: string, manifests: PackageMa
     return { findings: apiFindings, scanner: "osv-api", scanConfidence: "direct_manifest_only" };
   };
   if (canRunOsvScanner(projectPath)) {
-    const bin = osvScannerBin();
+    const bin = osvScannerCommand();
     const args = ["--format", "json", "--recursive", projectPath];
     const isCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
     const bare = !bin.includes("\\") && !bin.includes("/");
