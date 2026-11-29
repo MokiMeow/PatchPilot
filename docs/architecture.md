@@ -9,6 +9,15 @@ PatchPilot has four executable surfaces:
 
 State is stored in a local JSON file by `JsonDatabase` by default. An opt-in Postgres write-through/hydration path is available for local durable verification without changing API or MCP tool behavior.
 
+The JSON adapter writes a complete snapshot to a private file in the same
+directory, flushes it, and replaces the previous snapshot. Readers see the
+prior or subsequent file. If the local file is unreadable or invalid, callers
+report an error and preserve it for recovery. A missing file initializes an
+empty instance. Use one writer process with JSON mode. Atomic replacement does
+not coordinate concurrent read-modify-write operations across processes.
+On Windows a short sharing conflict is retried. A sustained lock leaves the
+previous snapshot intact and surfaces the write error.
+
 Data flow:
 
 1. Add project.

@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { nanoid } from "nanoid";
 import { dataFilePath } from "./env";
+import { PatchPilotError } from "./errors";
 import { loadStateFromPostgres, mirrorStateToPostgres, postgresEnabled } from "./postgresStore";
 import type { PatchPilotState } from "./types";
 
@@ -25,21 +26,80 @@ export const emptyState = (): PatchPilotState => ({
   scannerFindings: []
 });
 
+const renameDelay = new Int32Array(new SharedArrayBuffer(4));
+
+function replaceSnapshot(source: string, destination: string): void {
+  for (let delay = 4; ; delay *= 2) {
+    try {
+      renameSync(source, destination);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || delay > 32 ||
+          (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw error;
+      // A reader can briefly deny replacement on Windows. Keep this bounded
+      // because this adapter exposes synchronous writes.
+      Atomics.wait(renameDelay, 0, 0, delay);
+    }
+  }
+}
+
 export class JsonDatabase {
   constructor(private filePath = dataFilePath()) {}
 
   read(): PatchPilotState {
+    const defaults = emptyState();
+    let raw: string;
     try {
-      const raw = readFileSync(this.filePath, "utf8");
-      return { ...emptyState(), ...JSON.parse(raw) } as PatchPilotState;
-    } catch {
-      return emptyState();
+      raw = readFileSync(this.filePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return defaults;
+      throw new PatchPilotError("database_unreadable", "Could not read the PatchPilot state file.", {}, 500);
     }
+    let state: unknown;
+    try {
+      state = JSON.parse(raw);
+    } catch {
+      throw new PatchPilotError("database_invalid", "The PatchPilot state file contains invalid JSON.", {}, 500);
+    }
+    if (typeof state !== "object" || state === null || Array.isArray(state)) {
+      throw new PatchPilotError("database_invalid", "The PatchPilot state must be a JSON object.", {}, 500);
+    }
+    const fields = state as Record<string, unknown>;
+    for (const [name, expected] of Object.entries(defaults)) {
+      const value = fields[name];
+      if (value === undefined) continue;
+      const compatible = Array.isArray(expected)
+        ? Array.isArray(value)
+        : typeof value === "object" && value !== null && !Array.isArray(value);
+      if (!compatible) {
+        throw new PatchPilotError("database_invalid", `The PatchPilot state field ${name} has an invalid type.`, {}, 500);
+      }
+    }
+    return { ...defaults, ...state } as PatchPilotState;
   }
 
   write(state: PatchPilotState): PatchPilotState {
+    const serialized = JSON.stringify(state, null, 2);
     mkdirSync(path.dirname(this.filePath), { recursive: true });
-    writeFileSync(this.filePath, JSON.stringify(state, null, 2));
+    const temporaryPath = `${this.filePath}.${nanoid(10)}.tmp`;
+    let created = false;
+    try {
+      const fd = openSync(temporaryPath, "wx", 0o600);
+      created = true;
+      try {
+        writeFileSync(fd, serialized, "utf8");
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      replaceSnapshot(temporaryPath, this.filePath);
+    } catch (error) {
+      if (created) {
+        try { rmSync(temporaryPath, { force: true }); } catch { /* Preserve the original write error. */ }
+      }
+      throw error;
+    }
     // Durable mirror to Postgres when enabled (best-effort, never blocks).
     mirrorStateToPostgres(state);
     return state;
