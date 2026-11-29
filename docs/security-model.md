@@ -61,3 +61,15 @@ and the exact bytes of the original patch. Older statements remain verifiable
 with `verifyAttestation`. Unsigned statements provide a checksum only. The
 digest identifies the patch artifact and does not establish which commit was
 eventually pushed or merged.
+
+## Pull request merge approval
+
+When PatchPilot opens a pull request, it records the head commit GitHub returns
+and shows it in the Telegram merge prompt. A merge sends that exact commit SHA
+as a precondition to GitHub. If the head has changed, review the updated pull
+request on GitHub. Older PatchPilot records may lack a head SHA and require
+review and merge on GitHub too.
+
+PatchPilot records the merge only after GitHub confirms it. When GitHub declines
+the merge, PatchPilot keeps the job open. This precondition binds the review to
+the PR head. GitHub's base-branch and merge policies still apply.

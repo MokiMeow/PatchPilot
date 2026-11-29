@@ -267,12 +267,12 @@ export class PatchPilotService {
       pushBranch(workspace, job.branchName, owner, repo);
       const pr = await createPullRequest({ owner, repo, title, head: job.branchName, base, body: job.prBody ?? "PatchPilot security fix." });
       this.db.update((draft) => {
-        draft.pullRequests.push({ id: id("pr"), remediationJobId: job.id, provider: "github", owner, repo, number: pr.number, url: pr.url, branchName: job.branchName!, baseBranch: base, draft: false, status: "created", createdAt: now() });
+        draft.pullRequests.push({ id: id("pr"), remediationJobId: job.id, provider: "github", owner, repo, number: pr.number, url: pr.url, headSha: pr.headSha, branchName: job.branchName!, baseBranch: base, draft: false, status: "created", createdAt: now() });
       });
       this.updateJob(job.id, { status: "pr_open", workspacePath: undefined, rollbackStatus: "available" });
       createAuditReceipt(this.db, { projectId: project.id, actorType: "user", actorId, action: "remediation.push_approved", targetType: "remediation_job", targetId: job.id, prLink: pr.url, changedFiles: job.changedFiles, outputSummary: { prNumber: pr.number } });
       this.event("remediation", job.id, "github.pr.created", "info", "Branch pushed and PR opened after push approval.", { url: pr.url });
-      if (finding) await this.trySendMergeGate(job.id, project, finding, pr.url, pr.number);
+      if (finding) await this.trySendMergeGate(job.id, project, finding, pr);
     } finally {
       if (workspace) {
         if (retainWorkspaces()) scrubGithubRemote(workspace, owner, repo);
@@ -301,12 +301,19 @@ export class PatchPilotService {
     if (job.status !== "pr_open") return job;
     const pr = state.pullRequests.find((item) => item.remediationJobId === jobId);
     if (!pr || !pr.number) throw new PatchPilotError("pull_request_not_found", "No open PR to merge for this job.", { jobId }, 404);
-    const result = await mergePullRequest(pr.owner, pr.repo, pr.number, { commitTitle: `fix(security): PatchPilot merge for job ${jobId}` });
+    const result = await mergePullRequest(pr.owner, pr.repo, pr.number, {
+      expectedHeadSha: pr.headSha ?? "",
+      commitTitle: `fix(security): PatchPilot merge for job ${jobId}`
+    });
+    if (!result.merged) {
+      throw new PatchPilotError("github_pr_not_merged", "GitHub did not merge the pull request.", { jobId, prNumber: pr.number }, 409);
+    }
     this.db.update((draft) => {
       const stored = draft.pullRequests.find((item) => item.id === pr.id);
-      if (stored && result.merged) stored.status = "merged";
+      if (stored) stored.status = "merged";
+      const storedJob = draft.remediationJobs.find((item) => item.id === jobId);
+      if (storedJob) Object.assign(storedJob, { status: "merged", rollbackStatus: "not_available" });
     });
-    this.updateJob(jobId, { status: "merged", rollbackStatus: "not_available" });
     createAuditReceipt(this.db, { projectId: job.projectId, actorType: "user", actorId, action: "remediation.merged", targetType: "remediation_job", targetId: jobId, prLink: pr.url, outputSummary: { prNumber: pr.number, merged: result.merged, sha: result.sha } });
     this.event("remediation", jobId, "github.pr.merged", "info", "Pull request merged after merge approval.", { url: pr.url, sha: result.sha });
     return this.db.read().remediationJobs.find((item) => item.id === jobId)!;
@@ -366,7 +373,7 @@ export class PatchPilotService {
   }
 
   /** Telegram MERGE gate: "PR opened, merge it?" Best-effort. */
-  private async trySendMergeGate(jobId: string, project: Project, finding: Finding, prUrl?: string, prNumber?: number): Promise<void> {
+  private async trySendMergeGate(jobId: string, project: Project, finding: Finding, pr: { url: string; number: number; headSha: string }): Promise<void> {
     const chats = (getEnv("TELEGRAM_ALLOWED_CHAT_IDS") ?? "").split(",").map((value) => value.trim()).filter(Boolean);
     if (!getEnv("TELEGRAM_BOT_TOKEN") || chats.length === 0) return;
     const message = [
@@ -374,7 +381,8 @@ export class PatchPilotService {
       "",
       `Project: ${project.name}`,
       `Package: ${finding.packageName}`,
-      prNumber ? `PR #${prNumber}: ${prUrl}` : `PR: ${prUrl}`,
+      `PR #${pr.number}: ${pr.url}`,
+      `Review head: ${pr.headSha}`,
       "",
       "Merge this PR? (Reject closes the PR and deletes the branch.)"
     ].join("\n");

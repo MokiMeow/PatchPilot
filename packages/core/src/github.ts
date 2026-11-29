@@ -81,25 +81,37 @@ export async function createPullRequest(input: {
   const client = githubClient();
   try {
     const response = await client.pulls.create({ ...input, draft: input.draft ?? false });
-    return { number: response.data.number, url: response.data.html_url };
+    const headSha = response.data.head?.sha;
+    if (!headSha || !/^[a-f0-9]{40}$/i.test(headSha)) {
+      throw new PatchPilotError("github_pr_head_missing", "GitHub opened the PR without a usable head SHA. Review it on GitHub before merging.", { prNumber: response.data.number }, 502);
+    }
+    return { number: response.data.number, url: response.data.html_url, headSha };
   } catch (error) {
+    if (error instanceof PatchPilotError) throw error;
     throw new PatchPilotError("github_pr_create_failed", "GitHub pull request creation failed; no PR URL was stored.", { error: error instanceof Error ? error.message : String(error) }, 502);
   }
 }
 
 /** Merges a pull request (squash by default). Used when the human taps "Merge". */
-export async function mergePullRequest(owner: string, repo: string, pullNumber: number, options: { method?: "merge" | "squash" | "rebase"; commitTitle?: string } = {}): Promise<{ merged: boolean; sha?: string }> {
+export async function mergePullRequest(owner: string, repo: string, pullNumber: number, options: { expectedHeadSha: string; method?: "merge" | "squash" | "rebase"; commitTitle?: string }): Promise<{ merged: boolean; sha?: string }> {
+  if (!/^[a-f0-9]{40}$/i.test(options.expectedHeadSha)) {
+    throw new PatchPilotError("github_pr_head_missing", "This approval has no recorded PR head. Review and merge on GitHub.", { prNumber: pullNumber }, 409);
+  }
   const client = githubClient();
   try {
     const response = await client.pulls.merge({
       owner,
       repo,
       pull_number: pullNumber,
+      sha: options.expectedHeadSha,
       merge_method: options.method ?? "squash",
       ...(options.commitTitle ? { commit_title: options.commitTitle } : {})
     });
     return { merged: Boolean(response.data.merged), sha: response.data.sha };
   } catch (error) {
+    if ((error as { status?: number })?.status === 409) {
+      throw new PatchPilotError("github_pr_head_changed", "The pull request head changed after it was opened. Review the new head on GitHub.", { prNumber: pullNumber }, 409);
+    }
     throw new PatchPilotError("github_pr_merge_failed", "GitHub pull request merge failed.", { error: error instanceof Error ? error.message : String(error) }, 502);
   }
 }

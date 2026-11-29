@@ -7,6 +7,7 @@ import {
   COMMIT_GITIGNORE_ENTRIES,
   JsonDatabase,
   PatchPilotService,
+  createPullRequest,
   assertSafeCommitState,
   assertSafeLocalPath,
   agentProviderReadiness,
@@ -346,6 +347,65 @@ describe("workspace and patch artifacts", () => {
     expect(existsSync(second)).toBe(true);
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });
+  });
+});
+
+describe("GitHub merge approval", () => {
+  const headSha = "a".repeat(40);
+
+  it("captures the exact head returned when opening the pull request", async () => {
+    vi.stubEnv("GITHUB_TOKEN", "fixture-only");
+    const fetch = vi.fn(async () => Response.json({ number: 4, html_url: "https://github.com/fixture/repo/pull/4", head: { sha: headSha } }));
+    vi.stubGlobal("fetch", fetch);
+    try {
+      await expect(createPullRequest({ owner: "fixture", repo: "repo", title: "Fix", head: "fix-branch", base: "main", body: "Details" }))
+        .resolves.toMatchObject({ number: 4, headSha });
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    { state: "legacy", recordedHead: undefined, mergeHead: headSha, merged: false, expected: "github_pr_head_missing" },
+    { state: "changed", recordedHead: headSha, mergeHead: "b".repeat(40), merged: false, expected: "github_pr_head_changed" },
+    { state: "declined", recordedHead: headSha, mergeHead: headSha, merged: false, expected: "github_pr_not_merged" },
+    { state: "confirmed", recordedHead: headSha, mergeHead: headSha, merged: true, expected: undefined },
+  ])("honors a $state merge result without losing the reviewed head", async ({ recordedHead, mergeHead, merged, expected }) => {
+    vi.stubEnv("GITHUB_TOKEN", "fixture-only");
+    const root = tempRoot();
+    const db = new JsonDatabase(path.join(root, "db.json"));
+    const createdAt = new Date().toISOString();
+    db.write({
+      ...emptyState(),
+      remediationJobs: [{ id: "rem", findingId: "find", projectId: "proj", status: "pr_open", agent: "deterministic-npm", changedFiles: [], rollbackStatus: "available", createdAt }],
+      pullRequests: [{ id: "pr", remediationJobId: "rem", provider: "github", owner: "fixture", repo: "repo", number: 4, headSha: recordedHead, branchName: "fix-branch", baseBranch: "main", draft: false, status: "created", createdAt }],
+    });
+    const fetch = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body));
+      expect(request).toMatchObject({ sha: headSha, merge_method: "squash" });
+      // GitHub evaluates the compare-and-merge precondition at the merge call.
+      return Response.json({ merged }, { status: request.sha === mergeHead ? 200 : 409 });
+    });
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const result = new PatchPilotService(db).confirmMerge("rem", "reviewer");
+      if (expected) {
+        await expect(result).rejects.toMatchObject({ code: expected });
+      } else {
+        await expect(result).resolves.toMatchObject({ status: "merged", rollbackStatus: "not_available" });
+      }
+      expect(fetch).toHaveBeenCalledTimes(recordedHead ? 1 : 0);
+      const state = db.read();
+      expect(state.remediationJobs[0]?.status).toBe(merged ? "merged" : "pr_open");
+      expect(state.pullRequests[0]?.status).toBe(merged ? "merged" : "created");
+      expect(state.auditReceipts.map(({ action }) => action)).toEqual(merged ? ["remediation.merged"] : []);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
