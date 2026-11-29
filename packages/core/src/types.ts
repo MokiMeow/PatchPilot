@@ -129,6 +129,7 @@ export interface RemediationJob {
   workspacePath?: string;
   branchName?: string;
   baseBranch?: string;
+  pushRevision?: { commit: string; tree: string; parent: string };
   startedAt?: string;
   finishedAt?: string;
   errorCode?: string;

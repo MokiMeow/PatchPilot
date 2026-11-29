@@ -64,6 +64,16 @@ eventually pushed or merged.
 
 ## Pull request merge approval
 
+Before asking for push approval, PatchPilot records the validated commit, its
+tree and its parent. The original workspace must still hold that commit. If
+the workspace is missing, PatchPilot can rebuild the same tree on the same
+parent from its saved patch. The push uses the verified commit ID as its
+source so a later local branch change cannot replace it.
+
+If GitHub opens a PR with another head, PatchPilot records the PR for review
+and withholds merge approval. Older push-ready jobs need fresh validation
+before they can be pushed.
+
 When PatchPilot opens a pull request, it records the head commit GitHub returns
 and shows it in the Telegram merge prompt. A merge sends that exact commit SHA
 as a precondition to GitHub. If the head has changed, review the updated pull

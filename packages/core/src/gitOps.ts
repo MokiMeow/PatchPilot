@@ -4,6 +4,7 @@ import path from "node:path";
 import { getEnv, logDir } from "./env";
 import { PatchPilotError } from "./errors";
 import { redact } from "./redaction";
+import type { RemediationJob } from "./types";
 
 export function runGit(args: string[], cwd: string, allowFailure = false): { stdout: string; stderr: string; status: number } {
   const result = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -141,10 +142,25 @@ export function cloneGithubRepo(input: { owner: string; repo: string; branch: st
   scrubGithubRemote(input.workspace, input.owner, input.repo);
 }
 
-export function pushBranch(workspace: string, branchName: string, owner?: string, repo?: string): void {
+const gitObjectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+export function readPushRevision(workspace: string): NonNullable<RemediationJob["pushRevision"]> {
+  // Only return validated Git object IDs. runGit is for human diagnostics and
+  // intentionally redacts long token-like strings, including full hashes.
+  const result = spawnSync("git", ["show", "--no-show-signature", "-s", "--format=%H%n%T%n%P", "HEAD"], { cwd: workspace, encoding: "utf8" });
+  const [commit, tree, parent] = result.stdout?.trim().split(/\r?\n/) ?? [];
+  if (result.status !== 0 || !commit || !tree || !parent || [commit, tree, parent].some((value) => !gitObjectId.test(value))) {
+    throw new PatchPilotError("push_revision_unavailable", "Could not read a single-parent commit for the push approval.");
+  }
+  return { commit, tree, parent };
+}
+
+export function pushBranch(workspace: string, branchName: string, revision: string, owner?: string, repo?: string): void {
+  if (!gitObjectId.test(revision)) throw new PatchPilotError("push_revision_unavailable", "An exact Git commit is required for push.");
+  runGit(["check-ref-format", `refs/heads/${branchName}`], workspace);
   if (owner && repo) runGit(["remote", "set-url", "origin", tokenizedGithubRemote(owner, repo)], workspace);
   try {
-    runGit(["push", "origin", `HEAD:${branchName}`], workspace);
+    runGit(["push", "origin", `${revision}:refs/heads/${branchName}`], workspace);
   } finally {
     if (owner && repo) scrubGithubRemote(workspace, owner, repo);
   }
