@@ -73,6 +73,9 @@ Fix versions are advisory targets, not guarantees of published availability or
 application compatibility. The CLI never substitutes an older published version
 when the advisory's fix is unavailable. Verify the target, regenerate the lockfile,
 rescan, and run application tests before approving a patch.
+In JSON, a known advisory without a compatible fix still has a finding and
+`fixedVersion: null`. Consumers should retain it and use `scanConfidence` alongside
+the exit code to decide whether an empty report covers the required inventory.
 
 When a package has multiple advisories with different fix targets, the grouped
 report asks for manual review instead of assuming the largest target fixes every
