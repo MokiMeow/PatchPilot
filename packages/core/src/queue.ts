@@ -1,14 +1,16 @@
+import type { Queue as RedisQueue, RedisOptions } from "bullmq";
 import { getEnv } from "./env";
+import { PatchPilotError } from "./errors";
 
 /**
- * Durable job queue + scheduler backed by Redis/BullMQ (opt-in). Enabled only
- * when PATCHPILOT_QUEUE_MODE=redis AND REDIS_URL is set; otherwise PatchPilot
- * uses its existing inline execution (default), so tests/demos are unaffected.
+ * Durable job queue + scheduler backed by Redis/BullMQ (opt-in). Selecting
+ * PATCHPILOT_QUEUE_MODE=redis requires a valid REDIS_URL. Inline is the default.
  *
  * The queue survives process restarts (jobs + repeatable watch schedule live in
  * Redis), which is the durable-scheduler the file-only inline mode lacked.
  */
 export const QUEUE_NAME = "patchpilot";
+const QUEUE_READY_TIMEOUT_MS = 10_000;
 
 export type QueueJob =
   | { type: "ping" }
@@ -18,12 +20,44 @@ export type QueueJob =
   | { type: "watch-cycle" };
 
 export function queueEnabled(): boolean {
-  return getEnv("PATCHPILOT_QUEUE_MODE") === "redis" && Boolean(getEnv("REDIS_URL"));
+  return getEnv("PATCHPILOT_QUEUE_MODE") === "redis";
 }
 
-function connection(): { host: string; port: number } {
-  const url = new URL(getEnv("REDIS_URL") ?? "redis://localhost:6379");
-  return { host: url.hostname, port: Number(url.port || 6379) };
+function connection(): RedisOptions {
+  const configured = getEnv("REDIS_URL");
+  if (!configured) {
+    throw new PatchPilotError("queue_url_missing", "Redis queue mode requires REDIS_URL.");
+  }
+  try {
+    const url = new URL(configured);
+    if ((url.protocol === "redis:" || url.protocol === "rediss:") &&
+        url.hostname && url.port !== "0" && !url.search && !url.hash &&
+        /^(?:\/\d*)?$/.test(url.pathname) &&
+        (!url.pathname.slice(1) || Number.isSafeInteger(Number(url.pathname.slice(1))))) {
+      // ioredis decodes URL credentials when it connects. Catch malformed
+      // escapes here so parser diagnostics never contain the configured URL.
+      decodeURIComponent(url.username);
+      decodeURIComponent(url.password);
+      return { url: url.href, connectTimeout: 5_000 };
+    }
+  } catch {
+    // The configured URL may include credentials.
+  }
+  throw new PatchPilotError("queue_url_invalid", "REDIS_URL must be a redis:// or rediss:// URL with an optional database number and no query or fragment.", {}, 400);
+}
+
+async function waitForQueueReadiness<T>(operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new PatchPilotError(
+      "queue_readiness_timeout", "Redis queue readiness timed out. Check the connection.", {}, 503
+    )), QUEUE_READY_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([operation, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // bullmq is imported lazily so the dependency never loads on the default path.
@@ -31,14 +65,24 @@ async function bull() {
   return import("bullmq");
 }
 
-let queueInstance: { add: (name: string, data: QueueJob, opts?: unknown) => Promise<{ id?: string }>; getJobCounts: () => Promise<Record<string, number>>; close: () => Promise<void> } | undefined;
+let queueInstance: RedisQueue<QueueJob> | undefined;
 
 async function getQueue() {
-  if (!queueInstance) {
-    const { Queue } = await bull();
-    queueInstance = new Queue(QUEUE_NAME, { connection: connection() }) as never;
-  }
-  return queueInstance!;
+  if (queueInstance) return queueInstance;
+  const { Queue } = await bull();
+  if (queueInstance) return queueInstance;
+  const queue = new Queue<QueueJob>(QUEUE_NAME, {
+    connection: { ...connection(), commandTimeout: QUEUE_READY_TIMEOUT_MS }
+  });
+  queue.on("error", () => console.warn("[patchpilot] Redis queue connection failed."));
+  queueInstance = queue;
+  return queue;
+}
+
+export async function closeQueue(): Promise<void> {
+  const queue = queueInstance;
+  queueInstance = undefined;
+  await queue?.close();
 }
 
 export async function enqueue(job: QueueJob): Promise<string | undefined> {
@@ -58,9 +102,13 @@ export async function queueStatus(): Promise<{ enabled: boolean; counts?: Record
   if (!queueEnabled()) return { enabled: false, message: "Inline mode (set PATCHPILOT_QUEUE_MODE=redis + REDIS_URL for the durable queue)." };
   try {
     const queue = await getQueue();
-    return { enabled: true, counts: await queue.getJobCounts(), message: "Redis queue reachable." };
+    const counts = await waitForQueueReadiness(queue.getJobCounts());
+    return { enabled: true, counts, message: "Redis queue reachable." };
   } catch (error) {
-    return { enabled: true, message: `Redis error: ${error instanceof Error ? error.message : String(error)}` };
+    return {
+      enabled: true,
+      message: error instanceof PatchPilotError ? error.message : "Redis queue unavailable. Check the connection."
+    };
   }
 }
 
@@ -76,10 +124,10 @@ export interface QueueProcessors {
  * Returns the worker (call .close() to stop). No-op-safe: throws clearly if the
  * queue is not enabled.
  */
-export async function startQueueWorker(processors: QueueProcessors): Promise<{ close: () => Promise<void> }> {
+export async function startQueueWorker(processors: QueueProcessors) {
   if (!queueEnabled()) throw new Error("Queue mode is not enabled.");
   const { Worker } = await bull();
-  const worker = new Worker(
+  const worker = new Worker<QueueJob>(
     QUEUE_NAME,
     async (job: { name: string; data: QueueJob }) => {
       const data = job.data;
@@ -94,5 +142,13 @@ export async function startQueueWorker(processors: QueueProcessors): Promise<{ c
     },
     { connection: connection() }
   );
-  return worker as unknown as { close: () => Promise<void> };
+  worker.on("error", () => console.warn("[patchpilot] Redis worker connection failed."));
+  try {
+    await waitForQueueReadiness(worker.waitUntilReady());
+  } catch (error) {
+    await worker.close(true).catch(() => console.warn("[patchpilot] Redis worker cleanup failed."));
+    if (error instanceof PatchPilotError) throw error;
+    throw new PatchPilotError("queue_worker_unavailable", "Redis queue worker could not connect.", {}, 503);
+  }
+  return worker;
 }

@@ -1,8 +1,9 @@
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const repoRoot = process.cwd();
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const runRoot = path.join(os.tmpdir(), `patchpilot-local-e2e-${Date.now()}`);
 const fixtureSource = path.join(repoRoot, "tests", "fixtures", "vulnerable-npm-project");
 const fixture = path.join(runRoot, "fixture");
@@ -21,9 +22,11 @@ process.env.PATCHPILOT_RETAIN_WORKSPACES = "false";
 process.env.TELEGRAM_BOT_TOKEN = "";
 process.env.TELEGRAM_CHAT_ID = "";
 process.env.TELEGRAM_ALLOWED_CHAT_IDS = "";
+process.env.PATCHPILOT_ATTESTATION_SECRET = "synthetic-local-e2e-attestation-key";
 
 async function main() {
-  const { JsonDatabase, PatchPilotService } = await import("../packages/core/src/index.ts");
+  const { JsonDatabase, PatchPilotService, verifyAttestedPatch } = await import("../packages/core/src/index.ts");
+  type SignedAttestation = import("../packages/core/src/index.ts").SignedAttestation;
 
   const db = new JsonDatabase(dataFile);
   const service = new PatchPilotService(db);
@@ -37,7 +40,8 @@ async function main() {
   const job = await service.startRemediation(finding.id, "deterministic-npm");
   if (job.status !== "pr_ready") throw new Error(`local e2e failed: remediation status ${job.status}: ${job.errorCode ?? ""} ${job.errorMessage ?? ""}`);
   if (!job.patchPath) throw new Error("local e2e failed: remediation did not write a patch artifact");
-  const patch = readFileSync(job.patchPath, "utf8");
+  const patchBytes = readFileSync(job.patchPath);
+  const patch = patchBytes.toString("utf8");
   if (!patch.includes("package.json") || !patch.includes("package-lock.json")) {
     throw new Error("local e2e failed: patch artifact does not include package.json and package-lock.json");
   }
@@ -52,6 +56,12 @@ async function main() {
   }
   const auditReceipts = finalState.auditReceipts.filter((receipt) => receipt.targetId === scan.id || receipt.targetId === job.id);
   if (auditReceipts.length === 0) throw new Error("local e2e failed: no audit receipts were written");
+  const patchReceipt = auditReceipts.find((receipt) => receipt.action === "local_patch.created");
+  const summary = patchReceipt?.outputSummary as { attestation?: SignedAttestation } | undefined;
+  const attestation = summary?.attestation;
+  if (!attestation?.signature || !verifyAttestedPatch(attestation.statement, attestation.signature, patchBytes)) {
+    throw new Error("local e2e failed: patch does not match its signed attestation");
+  }
 
   const report = `# Local E2E Verification
 
@@ -76,6 +86,7 @@ local fixture project -> scan -> OSV finding -> risk score -> deterministic reme
 - Patch includes package-lock.json: ${patch.includes("package-lock.json")}
 - Validation: ${validations.map((run) => `${run.command}=${run.status}`).join(", ")}
 - Audit receipts for scan/remediation: ${auditReceipts.length}
+- Patch bytes match the signed attestation: true
 - Rollback state: ${job.rollbackStatus} because the local patch artifact has not been applied.
 
 ## Workspace Handling

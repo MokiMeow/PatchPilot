@@ -51,3 +51,35 @@ Do not use the hosted demo as a production approval service.
 Workspace copying rejects symbolic links rather than reading targets outside the
 approved source. Import collection skips symlinks and reports unknown reachability
 when inspection is incomplete. A missing literal import is never a safety proof.
+
+## Remediation patch provenance
+
+Local and GitHub remediation receipts record the SHA-256 of the generated patch
+inside the attestation statement. With the producer's HMAC key configured,
+`verifyAttestedPatch(statement, signature, patchBytes)` verifies the statement
+and the exact bytes of the original patch. Older statements remain verifiable
+with `verifyAttestation`. Unsigned statements provide a checksum only. The
+digest identifies the patch artifact and does not establish which commit was
+eventually pushed or merged.
+
+## Pull request merge approval
+
+Before asking for push approval, PatchPilot records the validated commit, its
+tree and its parent. The original workspace must still hold that commit. If
+the workspace is missing, PatchPilot can rebuild the same tree on the same
+parent from its saved patch. The push uses the verified commit ID as its
+source so a later local branch change cannot replace it.
+
+If GitHub opens a PR with another head, PatchPilot records the PR for review
+and withholds merge approval. Older push-ready jobs need fresh validation
+before they can be pushed.
+
+When PatchPilot opens a pull request, it records the head commit GitHub returns
+and shows it in the Telegram merge prompt. A merge sends that exact commit SHA
+as a precondition to GitHub. If the head has changed, review the updated pull
+request on GitHub. Older PatchPilot records may lack a head SHA and require
+review and merge on GitHub too.
+
+PatchPilot records the merge only after GitHub confirms it. When GitHub declines
+the merge, PatchPilot keeps the job open. This precondition binds the review to
+the PR head. GitHub's base-branch and merge policies still apply.

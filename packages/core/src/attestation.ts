@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { getEnv } from "./env";
+import { redactObject } from "./redaction";
 
 /**
  * Provenance attestation for a remediation.
@@ -21,6 +22,7 @@ export interface AttestationStatement {
   validation: "passed" | "failed" | "skipped" | "not_run";
   vulnerabilityIds: string[];
   changedFiles: string[];
+  patchSha256?: string;
   remediationJobId: string;
   builder: "patchpilot";
   agent: string;
@@ -65,6 +67,7 @@ export interface AttestRemediationInput {
   validation?: AttestationStatement["validation"];
   vulnerabilityIds?: string[];
   changedFiles?: string[];
+  patch?: Uint8Array;
   remediationJobId: string;
   agent?: string;
   timestamp?: string;
@@ -76,7 +79,7 @@ export interface AttestRemediationInput {
  * than fabricating a signature.
  */
 export function attestRemediation(input: AttestRemediationInput): SignedAttestation {
-  const statement: AttestationStatement = {
+  const statement = redactObject<AttestationStatement>({
     predicateType: "https://patchpilot.dev/attestation/remediation/v1",
     package: input.package,
     ecosystem: input.ecosystem,
@@ -90,7 +93,8 @@ export function attestRemediation(input: AttestRemediationInput): SignedAttestat
     builder: "patchpilot",
     agent: input.agent ?? "deterministic",
     timestamp: input.timestamp ?? new Date().toISOString()
-  };
+  });
+  if (input.patch !== undefined) statement.patchSha256 = hashPatch(input.patch);
   const resolved = resolveSecret();
   if (!resolved) {
     return { statement, signature: null, signed: false, algorithm: "HMAC-SHA256", keyId: null };
@@ -102,10 +106,18 @@ export function attestRemediation(input: AttestRemediationInput): SignedAttestat
 /** Recomputes the signature and compares in constant time. */
 export function verifyAttestation(statement: AttestationStatement, signature: string): boolean {
   const resolved = resolveSecret();
-  if (!resolved || !signature) return false;
+  if (!resolved || !/^[A-Za-z0-9_-]{43}$/.test(signature)) return false;
   const expected = crypto.createHmac("sha256", resolved.secret).update(canonicalize(statement)).digest("base64url");
-  if (expected.length !== signature.length) return false;
   return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
+}
+
+function hashPatch(patch: Uint8Array): string {
+  return crypto.createHash("sha256").update(patch).digest("hex");
+}
+
+/** Verifies both the signed statement and the exact bytes of the patch artifact. */
+export function verifyAttestedPatch(statement: AttestationStatement, signature: string, patch: Uint8Array): boolean {
+  return statement.patchSha256 === hashPatch(patch) && verifyAttestation(statement, signature);
 }
 
 /** One-line, human-readable attestation for a PR body or chat message. */

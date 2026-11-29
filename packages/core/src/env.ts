@@ -1,6 +1,5 @@
-import { copyFileSync, existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { loadSecretsFile } from "./secrets";
 import type { IntegrationHealth } from "./types";
@@ -91,17 +90,41 @@ export function localRoots(): string[] {
 }
 
 export function commandExists(command: string): boolean {
-  if (path.isAbsolute(command)) return existsSync(command);
-  const result = spawnSync(process.platform === "win32" ? "where.exe" : "command", process.platform === "win32" ? [command] : ["-v", command], {
-    encoding: "utf8",
-    shell: process.platform !== "win32"
-  });
-  return result.status === 0;
+  if (command.length === 0) return false;
+  const windows = process.platform === "win32";
+  const pathCommand = path.isAbsolute(command) || command.includes("/") || (windows && command.includes("\\"));
+  const extensions = windows
+    ? (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").toLowerCase().split(";").filter((entry) => /^\.[a-z0-9]+$/.test(entry))
+    : [];
+  const ext = path.extname(command).toLowerCase();
+  if (windows && ext && !extensions.includes(ext)) return false;
+  const names = windows && !ext ? extensions.map((suffix) => command + suffix) : [command];
+  const searchPath = (process.env.PATH ?? (windows ? "" : "/usr/bin:/bin")).split(path.delimiter);
+  const directories = pathCommand ? [""] : windows ? ["", ...searchPath] : searchPath;
+
+  return directories.some((directory) => names.some((name) => {
+    const candidate = pathCommand ? path.resolve(name) : path.resolve(directory.replace(/^"(.*)"$/, "$1"), name);
+    try {
+      if (!statSync(candidate, { throwIfNoEntry: false })?.isFile()) return false;
+      if (!windows) accessSync(candidate, constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }));
+}
+
+export function osvScannerCommand(): string {
+  return getEnv("PATCHPILOT_SCANNER_OSV_SCANNER_PATH") ?? "osv-scanner";
 }
 
 export function integrationHealth(): IntegrationHealth[] {
   const codexBin = getEnv("CODEX_BIN") ?? "codex";
   const syftBin = getEnv("SYFT_BIN") ?? "syft";
+  const codexAvailable = commandExists(codexBin);
+  const syftAvailable = commandExists(syftBin);
+  const osvDisabled = getEnv("PATCHPILOT_DISABLE_OSV_SCANNER") === "true";
+  const osvAvailable = !osvDisabled && commandExists(osvScannerCommand());
   return [
     {
       name: "Local database",
@@ -121,8 +144,8 @@ export function integrationHealth(): IntegrationHealth[] {
     },
     {
       name: "OSV-Scanner CLI",
-      status: commandExists("osv-scanner") ? "available" : "unavailable",
-      message: commandExists("osv-scanner") ? "osv-scanner CLI is available." : "Install osv-scanner for lockfile-accurate recursive scans."
+      status: osvDisabled ? "not_configured" : osvAvailable ? "available" : "unavailable",
+      message: osvDisabled ? "OSV-Scanner is disabled by configuration." : osvAvailable ? "osv-scanner CLI is available." : "Install osv-scanner for lockfile-accurate recursive scans."
     },
     {
       name: "EPSS",
@@ -136,8 +159,8 @@ export function integrationHealth(): IntegrationHealth[] {
     },
     {
       name: "Codex CLI",
-      status: commandExists(codexBin) ? "available" : "unavailable",
-      message: commandExists(codexBin) ? `${codexBin} is available.` : `Install/authenticate Codex CLI or set CODEX_BIN.`
+      status: codexAvailable ? "available" : "unavailable",
+      message: codexAvailable ? `${codexBin} is available.` : `Install/authenticate Codex CLI or set CODEX_BIN.`
     },
     {
       name: "OpenAI SDK",
@@ -174,8 +197,8 @@ export function integrationHealth(): IntegrationHealth[] {
     },
     {
       name: "SBOM",
-      status: commandExists(syftBin) ? "available" : "unavailable",
-      message: commandExists(syftBin) ? `${syftBin} is available for SBOM generation.` : "Install Syft or set SYFT_BIN for real SBOM generation."
+      status: syftAvailable ? "available" : "unavailable",
+      message: syftAvailable ? `${syftBin} is available for SBOM generation.` : "Install Syft or set SYFT_BIN for real SBOM generation."
     },
     {
       name: "Local roots",

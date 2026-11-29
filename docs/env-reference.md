@@ -116,7 +116,38 @@ missing/erroring sources are recorded separately from "not found".
 validation unless explicitly enabled).
 
 ## Test/advanced flags
-`PATCHPILOT_DISABLE_OSV_SCANNER` (force OSV-API path in tests),
+`PATCHPILOT_DISABLE_OSV_SCANNER` (force the OSV API path),
 `PATCHPILOT_SMOKE_BASE_URL` (smoke target), `PATCHPILOT_QUEUE_MODE`/
-`PATCHPILOT_WORKER_MODE` (`local` inline mode), `DATABASE_URL`/`REDIS_URL`
-(reserved for future adapters, not used by the local inline path).
+`PATCHPILOT_WORKER_MODE` (`local` inline mode).
+
+Set `PATCHPILOT_QUEUE_MODE=redis` and `REDIS_URL` to enable the durable queue.
+The producer and worker use the same endpoint, authentication, TLS scheme,
+and optional logical database. Accepted URLs start with `redis://` or
+`rediss://` and can include an ACL username, a URL-encoded password, a port
+and a numeric database path. Query and fragment options are rejected.
+The worker exits with an error if Redis mode is selected and no valid URL
+is configured, or if the producer or worker cannot become ready within its
+ten-second check. Without an explicit mode, the worker uses inline mode.
+Once started, the Redis worker retains its normal reconnect behavior.
+Use `pnpm verify:queue` against a disposable queue to confirm completion
+of a specific ping.
+
+From a clean review checkout with Node.js 24 and pnpm 10.33.0, run the
+following PowerShell commands after starting a disposable Redis or Valkey
+instance on loopback port 6379. This example assumes the instance accepts
+local connections without credentials. For ACL authentication, set its
+matching `REDIS_URL` instead.
+
+```powershell
+pnpm install --frozen-lockfile --ignore-scripts
+$env:PATCHPILOT_QUEUE_MODE = 'redis'
+$env:REDIS_URL = 'redis://127.0.0.1:6379/7'
+pnpm verify:queue
+```
+
+Expected output includes `ok: true`, the job ID, and the queue counts for
+that logical database. Run this against a disposable instance because the
+smoke check adds a ping job.
+
+Scanner health and scan selection use `PATCHPILOT_SCANNER_OSV_SCANNER_PATH`
+when set. Health checks look for an executable file without running it.

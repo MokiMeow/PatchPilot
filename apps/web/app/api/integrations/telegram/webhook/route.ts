@@ -179,7 +179,8 @@ export async function POST(request: NextRequest) {
         toast = pr0?.number ? `Merging PR #${pr0.number} ⏳` : "Merging ⏳";
         await ack(toast, `PatchPilot: merging${pr0?.number ? ` PR #${pr0.number}` : " the PR"}…`);
         runInBackground(async () => {
-          await service.confirmMerge(tap.id, String(chatId));
+          const job = await service.confirmMerge(tap.id, String(chatId));
+          if (job.status !== "merged") return "PatchPilot: this job no longer has an open merge approval.";
           const pr = new JsonDatabase().read().pullRequests.find((item) => item.remediationJobId === tap.id);
           return pr?.url ? `PatchPilot: PR #${pr.number} merged ✅\n${pr.url}` : "PatchPilot: PR merged ✅";
         });

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { JsonDatabase, id, now } from "./database";
@@ -33,7 +33,7 @@ import { collectFirstPartyImports, reachabilityForFinding } from "./reachability
 import { attestRemediation, attestationLine } from "./attestation";
 import { sanitizeForLlmContext } from "./promptInjection";
 import { classifyLlmOutput } from "./llmOutputGuard";
-import { assertSafeCommitState, changedFiles, cleanupValidationArtifacts, cloneGithubRepo, commitAll, createBranch, ensureCommitGitignore, initBaselineRepo, pushBranch, writePatch, applyPatch, scrubGithubRemote } from "./gitOps";
+import { assertSafeCommitState, changedFiles, cleanupValidationArtifacts, cloneGithubRepo, commitAll, createBranch, ensureCommitGitignore, initBaselineRepo, pushBranch, readPushRevision, writePatch, applyPatch, scrubGithubRemote } from "./gitOps";
 import { cleanupWorkspace, copyProjectToWorkspace, isSecretLikePath, retainWorkspaces } from "./workspace";
 import { fixConfidence } from "./risk";
 import { runCommand, safeNpmInstallCommand, validationInstallScriptsAllowed } from "./validation";
@@ -245,6 +245,8 @@ export class PatchPilotService {
     const finding = state.findings.find((item) => item.id === job.findingId);
     if (!project?.githubOwner || !project.githubRepo) throw new PatchPilotError("github_metadata_missing", "GitHub project metadata is missing.", { jobId });
     if (!job.branchName) throw new PatchPilotError("push_state_missing", "No branch is available to push.", { jobId });
+    const reviewed = job.pushRevision;
+    if (!reviewed) throw new PatchPilotError("push_review_missing", "This job predates revision-bound approval. Rerun validation before pushing.", { jobId }, 409);
     const owner = project.githubOwner;
     const repo = project.githubRepo;
     const base = job.baseBranch ?? project.githubDefaultBranch ?? "main";
@@ -253,28 +255,43 @@ export class PatchPilotService {
     // fix committed on the branch. Re-cloning + re-applying a stashed lockfile patch
     // is fragile (npm rewrites the lockfile), so that path is only a fallback used
     // when the workspace is gone (e.g. after a server restart).
-    let workspace = job.workspacePath && existsSync(job.workspacePath) ? job.workspacePath : undefined;
+    const retainedWorkspace = job.workspacePath && existsSync(job.workspacePath) ? job.workspacePath : undefined;
+    let workspace = retainedWorkspace;
+    let recordedPr = false;
     try {
       if (!workspace) {
         if (!job.patchPath) throw new PatchPilotError("push_state_missing", "No workspace or stashed patch is available to push.", { jobId });
-        workspace = path.join(workspaceDir(), `${job.id}-push`);
-        mkdirSync(path.dirname(workspace), { recursive: true });
+        const root = workspaceDir();
+        mkdirSync(root, { recursive: true });
+        workspace = mkdtempSync(path.join(root, "push-"));
         cloneGithubRepo({ owner, repo, branch: base, workspace, remoteUrl: project.repoUrl });
         createBranch(workspace, job.branchName);
         applyPatch(workspace, job.patchPath, false, true);
         commitAll(workspace, title, job.changedFiles);
       }
-      pushBranch(workspace, job.branchName, owner, repo);
+      const actual = readPushRevision(workspace);
+      if (actual.tree !== reviewed.tree || actual.parent !== reviewed.parent ||
+          (retainedWorkspace && actual.commit !== reviewed.commit)) {
+        throw new PatchPilotError("push_review_stale", "The prepared commit no longer matches the reviewed revision. Rerun validation before pushing.", { jobId }, 409);
+      }
+      pushBranch(workspace, job.branchName, actual.commit, owner, repo);
       const pr = await createPullRequest({ owner, repo, title, head: job.branchName, base, body: job.prBody ?? "PatchPilot security fix." });
+      const headMatches = pr.headSha === actual.commit;
       this.db.update((draft) => {
-        draft.pullRequests.push({ id: id("pr"), remediationJobId: job.id, provider: "github", owner, repo, number: pr.number, url: pr.url, branchName: job.branchName!, baseBranch: base, draft: false, status: "created", createdAt: now() });
+        draft.pullRequests.push({ id: id("pr"), remediationJobId: job.id, provider: "github", owner, repo, number: pr.number, url: pr.url, ...(headMatches ? { headSha: pr.headSha } : {}), branchName: job.branchName!, baseBranch: base, draft: false, status: "created", createdAt: now() });
+        const storedJob = draft.remediationJobs.find((item) => item.id === job.id);
+        if (storedJob) Object.assign(storedJob, { status: "pr_open", workspacePath: undefined, rollbackStatus: "available" });
       });
-      this.updateJob(job.id, { status: "pr_open", workspacePath: undefined, rollbackStatus: "available" });
-      createAuditReceipt(this.db, { projectId: project.id, actorType: "user", actorId, action: "remediation.push_approved", targetType: "remediation_job", targetId: job.id, prLink: pr.url, changedFiles: job.changedFiles, outputSummary: { prNumber: pr.number } });
+      recordedPr = true;
+      createAuditReceipt(this.db, { projectId: project.id, actorType: "user", actorId, action: "remediation.push_approved", targetType: "remediation_job", targetId: job.id, prLink: pr.url, changedFiles: job.changedFiles, outputSummary: { prNumber: pr.number, headMatches } });
+      if (!headMatches) {
+        this.event("remediation", job.id, "github.pr.head_changed", "warn", "The PR opened with a different head. Merge approval was withheld.", { url: pr.url });
+        throw new PatchPilotError("github_pr_head_changed", "The PR opened with a different head. Review it on GitHub before merging.", { prNumber: pr.number }, 409);
+      }
       this.event("remediation", job.id, "github.pr.created", "info", "Branch pushed and PR opened after push approval.", { url: pr.url });
-      if (finding) await this.trySendMergeGate(job.id, project, finding, pr.url, pr.number);
+      if (finding) await this.trySendMergeGate(job.id, project, finding, pr);
     } finally {
-      if (workspace) {
+      if (workspace && (!retainedWorkspace || recordedPr)) {
         if (retainWorkspaces()) scrubGithubRemote(workspace, owner, repo);
         cleanupWorkspace(workspace);
       }
@@ -301,12 +318,19 @@ export class PatchPilotService {
     if (job.status !== "pr_open") return job;
     const pr = state.pullRequests.find((item) => item.remediationJobId === jobId);
     if (!pr || !pr.number) throw new PatchPilotError("pull_request_not_found", "No open PR to merge for this job.", { jobId }, 404);
-    const result = await mergePullRequest(pr.owner, pr.repo, pr.number, { commitTitle: `fix(security): PatchPilot merge for job ${jobId}` });
+    const result = await mergePullRequest(pr.owner, pr.repo, pr.number, {
+      expectedHeadSha: pr.headSha ?? "",
+      commitTitle: `fix(security): PatchPilot merge for job ${jobId}`
+    });
+    if (!result.merged) {
+      throw new PatchPilotError("github_pr_not_merged", "GitHub did not merge the pull request.", { jobId, prNumber: pr.number }, 409);
+    }
     this.db.update((draft) => {
       const stored = draft.pullRequests.find((item) => item.id === pr.id);
-      if (stored && result.merged) stored.status = "merged";
+      if (stored) stored.status = "merged";
+      const storedJob = draft.remediationJobs.find((item) => item.id === jobId);
+      if (storedJob) Object.assign(storedJob, { status: "merged", rollbackStatus: "not_available" });
     });
-    this.updateJob(jobId, { status: "merged", rollbackStatus: "not_available" });
     createAuditReceipt(this.db, { projectId: job.projectId, actorType: "user", actorId, action: "remediation.merged", targetType: "remediation_job", targetId: jobId, prLink: pr.url, outputSummary: { prNumber: pr.number, merged: result.merged, sha: result.sha } });
     this.event("remediation", jobId, "github.pr.merged", "info", "Pull request merged after merge approval.", { url: pr.url, sha: result.sha });
     return this.db.read().remediationJobs.find((item) => item.id === jobId)!;
@@ -333,7 +357,7 @@ export class PatchPilotService {
   }
 
   /** Telegram PUSH gate: "Fix ready, push it?" Best-effort; never breaks remediation. */
-  private async trySendPushGate(jobId: string, project: Project, finding: Finding, fileCount: number): Promise<void> {
+  private async trySendPushGate(jobId: string, project: Project, finding: Finding, fileCount: number, reviewedCommit: string): Promise<void> {
     const chats = (getEnv("TELEGRAM_ALLOWED_CHAT_IDS") ?? "").split(",").map((value) => value.trim()).filter(Boolean);
     if (!getEnv("TELEGRAM_BOT_TOKEN") || chats.length === 0) {
       this.event("approval", jobId, "telegram.not_configured", "warn", "Telegram push gate not sent (configuration missing).");
@@ -346,6 +370,7 @@ export class PatchPilotService {
       `Package: ${finding.packageName}`,
       `Fix: ${finding.currentVersion} -> ${finding.fixedVersion ?? "manual review"}`,
       `Files changed: ${fileCount}`,
+      `Reviewed commit: ${reviewedCommit}`,
       "",
       "Push these changes as a branch and open a PR?"
     ].join("\n");
@@ -366,7 +391,7 @@ export class PatchPilotService {
   }
 
   /** Telegram MERGE gate: "PR opened, merge it?" Best-effort. */
-  private async trySendMergeGate(jobId: string, project: Project, finding: Finding, prUrl?: string, prNumber?: number): Promise<void> {
+  private async trySendMergeGate(jobId: string, project: Project, finding: Finding, pr: { url: string; number: number; headSha: string }): Promise<void> {
     const chats = (getEnv("TELEGRAM_ALLOWED_CHAT_IDS") ?? "").split(",").map((value) => value.trim()).filter(Boolean);
     if (!getEnv("TELEGRAM_BOT_TOKEN") || chats.length === 0) return;
     const message = [
@@ -374,7 +399,8 @@ export class PatchPilotService {
       "",
       `Project: ${project.name}`,
       `Package: ${finding.packageName}`,
-      prNumber ? `PR #${prNumber}: ${prUrl}` : `PR: ${prUrl}`,
+      `PR #${pr.number}: ${pr.url}`,
+      `Review head: ${pr.headSha}`,
       "",
       "Merge this PR? (Reject closes the PR and deletes the branch.)"
     ].join("\n");
@@ -883,6 +909,7 @@ export class PatchPilotService {
       // audit receipt so a reviewer can confirm the fix's origin.
       const validationOutcome: "passed" | "skipped" | "not_run" =
         validations.length === 0 ? "not_run" : validations.every((run) => run.status === "skipped_no_script") ? "skipped" : "passed";
+      const patchPath = writePatch(workspace, job.id, commitFiles);
       const attestation = attestRemediation({
         package: finding.packageName,
         ecosystem: finding.ecosystem,
@@ -892,6 +919,7 @@ export class PatchPilotService {
         validation: validationOutcome,
         vulnerabilityIds: [...vulnerability.cveIds, vulnerability.osvId].filter((v): v is string => Boolean(v)),
         changedFiles: commitFiles,
+        patch: readFileSync(patchPath),
         remediationJobId: job.id,
         agent: job.agent
       });
@@ -903,8 +931,8 @@ export class PatchPilotService {
         // this branch + opens the PR), then the merge waits for a second tap
         // (confirmMerge). The stashed patch is a fallback for confirmPush if the
         // workspace is gone. Works for any agent (codex / ollama / deterministic).
-        const patchPath = writePatch(workspace, job.id, commitFiles);
         commitAll(workspace, `fix(security): patch ${finding.packageName} vulnerability`, commitFiles);
+        const pushRevision = readPushRevision(workspace);
         const receipt = createAuditReceipt(this.db, {
           projectId: project.id,
           actorType: "system",
@@ -914,15 +942,14 @@ export class PatchPilotService {
           targetId: job.id,
           changedFiles: commitFiles,
           commandLogsRef: patchPath,
-          outputSummary: { confidence, lockfileDiff, attestation }
-        });
+          outputSummary: { confidence, lockfileDiff }
+        }, attestation);
         const body = prBody({ finding, vulnerability, validationRuns: validations, receiptId: receipt.id, confidence, changedFiles: commitFiles, attestation });
-        this.updateJob(job.id, { workspacePath: workspace, branchName: job.branchName, baseBranch: project.githubDefaultBranch ?? "main", patchPath, prBody: body, status: "push_pending", finishedAt: now(), rollbackStatus: "available" });
+        this.updateJob(job.id, { workspacePath: workspace, branchName: job.branchName, baseBranch: project.githubDefaultBranch ?? "main", patchPath, pushRevision, prBody: body, status: "push_pending", finishedAt: now(), rollbackStatus: "available" });
         keepWorkspace = true;
         this.event("remediation", job.id, "github.push_pending", "info", "Fix validated; awaiting push approval.", { changedFiles: commitFiles.length });
-        await this.trySendPushGate(job.id, project, finding, commitFiles.length);
+        await this.trySendPushGate(job.id, project, finding, commitFiles.length, pushRevision.commit);
       } else {
-        const patchPath = writePatch(workspace, job.id, commitFiles);
         this.updateJob(job.id, { patchPath, status: "pr_ready", finishedAt: now(), rollbackStatus: "not_available" });
         createAuditReceipt(this.db, {
           projectId: project.id,
@@ -933,8 +960,8 @@ export class PatchPilotService {
           targetId: job.id,
           changedFiles: commitFiles,
           commandLogsRef: patchPath,
-          outputSummary: { confidence, patchPath, lockfileDiff, attestation }
-        });
+          outputSummary: { confidence, patchPath, lockfileDiff }
+        }, attestation);
         await this.trySendApproval(job.id, project, finding);
       }
 
@@ -1337,7 +1364,7 @@ ${attestationLine(input.attestation)}
 ${JSON.stringify({ statement: input.attestation.statement, signature: input.attestation.signature, algorithm: input.attestation.algorithm }, null, 2)}
 \`\`\`
 
-Verify with \`verifyAttestation(statement, signature)\` using the same \`${input.attestation.keyId ?? "PATCHPILOT_ATTESTATION_SECRET"}\` secret.
+For a signed attestation, verify the original patch bytes with \`verifyAttestedPatch(statement, signature, patchBytes)\` using the same \`${input.attestation.keyId ?? "PATCHPILOT_ATTESTATION_SECRET"}\` secret.
 
 ## Audit receipt
 
