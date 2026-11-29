@@ -1,4 +1,4 @@
-import { closePostgresStore, JsonDatabase, PatchPilotService, getSettings, hydrateFromPostgres, integrationHealth, postgresStatus, queueEnabled, queueStatus, redact, runWatchCycle, scheduleWatchCycle, startQueueWorker, watchStatus } from "@patchpilot/core";
+import { closePostgresStore, closeQueue, JsonDatabase, PatchPilotService, getSettings, hydrateFromPostgres, integrationHealth, postgresStatus, queueEnabled, queueStatus, redact, runWatchCycle, scheduleWatchCycle, startQueueWorker, watchStatus } from "@patchpilot/core";
 
 const db = new JsonDatabase();
 const service = new PatchPilotService(db);
@@ -8,7 +8,7 @@ async function drain(): Promise<void> {
   try {
     await worker?.close();
   } finally {
-    await closePostgresStore();
+    await Promise.all([closeQueue(), closePostgresStore()]);
   }
 }
 
@@ -30,7 +30,7 @@ async function main() {
 
   if (process.argv.includes("--scan-all")) {
     const report = await service.scanAll();
-    await closePostgresStore();
+    await drain();
     console.log(JSON.stringify(report, null, 2));
     return;
   }
@@ -57,7 +57,7 @@ async function main() {
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
   } else {
-    await closePostgresStore();
+    await drain();
   }
 }
 

@@ -118,8 +118,15 @@ validation unless explicitly enabled).
 ## Test/advanced flags
 `PATCHPILOT_DISABLE_OSV_SCANNER` (force the OSV API path),
 `PATCHPILOT_SMOKE_BASE_URL` (smoke target), `PATCHPILOT_QUEUE_MODE`/
-`PATCHPILOT_WORKER_MODE` (`local` inline mode), `DATABASE_URL`/`REDIS_URL`
-(reserved for future adapters, not used by the local inline path).
+`PATCHPILOT_WORKER_MODE` (`local` inline mode).
+
+Set `PATCHPILOT_QUEUE_MODE=redis` and `REDIS_URL` to enable the durable queue.
+The producer and worker use the same endpoint, authentication, TLS scheme,
+and optional logical database. Accepted URLs start with `redis://` or
+`rediss://` and can include an ACL username, a URL-encoded password, a port
+and a numeric database path. Query and fragment options are rejected.
+Use `pnpm verify:queue` against a disposable queue to confirm completion
+of a specific ping.
 
 Scanner health and scan selection use `PATCHPILOT_SCANNER_OSV_SCANNER_PATH`
 when set. Health checks look for an executable file without running it.

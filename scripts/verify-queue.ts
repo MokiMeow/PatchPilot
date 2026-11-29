@@ -1,3 +1,4 @@
+import { on } from "node:events";
 import { loadDotenvFile, safeJson } from "./live-utils.ts";
 
 loadDotenvFile();
@@ -13,22 +14,32 @@ async function main() {
     console.log(safeJson({ ok: false, message: "queue not enabled" }));
     process.exit(1);
   }
-  let processed = false;
   const worker = await core.startQueueWorker({
     scan: async () => undefined,
     scanAll: async () => undefined,
     remediate: async () => undefined,
-    watchCycle: async () => { processed = true; }
+    watchCycle: async () => undefined
   });
-  const jobId = await core.enqueue({ type: "ping" });
-  // ping is handled by the worker switch; confirm via job counts settling.
-  await new Promise((r) => setTimeout(r, 1500));
-  const status = await core.queueStatus();
-  await worker.close();
-  const ok = status.enabled && Boolean(jobId);
-  console.log(safeJson({ ok, jobId, status, note: "ping enqueued + worker started against live Redis" }));
-  void processed;
-  process.exit(ok ? 0 : 1);
+  const completed = on(worker, "completed", { signal: AbortSignal.timeout(15_000) });
+  try {
+    const jobId = await core.enqueue({ type: "ping" });
+    if (!jobId) throw new Error("Redis did not return a job ID.");
+    for await (const [job, result] of completed) {
+      if (job.id !== jobId) continue;
+      if (result?.ok !== true) throw new Error("The Redis ping worker returned an unexpected result.");
+      break;
+    }
+    const status = await core.queueStatus();
+    if (!status.counts) throw new Error(status.message);
+    console.log(safeJson({ ok: true, jobId, status, note: "The worker completed the exact ping job." }));
+  } finally {
+    await completed.return?.();
+    try {
+      await worker.close();
+    } finally {
+      await core.closeQueue();
+    }
+  }
 }
 
 main().catch((error) => {
