@@ -1,4 +1,4 @@
-import { closePostgresStore, closeQueue, JsonDatabase, PatchPilotService, getSettings, hydrateFromPostgres, integrationHealth, postgresStatus, queueEnabled, queueStatus, redact, runWatchCycle, scheduleWatchCycle, startQueueWorker, watchStatus } from "@patchpilot/core";
+import { closePostgresStore, closeQueue, JsonDatabase, PatchPilotError, PatchPilotService, getSettings, hydrateFromPostgres, integrationHealth, postgresStatus, queueEnabled, queueStatus, redact, runWatchCycle, scheduleWatchCycle, startQueueWorker, watchStatus } from "@patchpilot/core";
 
 const db = new JsonDatabase();
 const service = new PatchPilotService(db);
@@ -15,15 +15,18 @@ async function drain(): Promise<void> {
 async function main() {
   // Hydrate the local working copy from Postgres (durable system of record) when enabled.
   const hydrated = await hydrateFromPostgres(db);
+  const redisMode = queueEnabled();
+  const queue = await queueStatus();
+  if (redisMode && !queue.counts) throw new PatchPilotError("queue_unavailable", queue.message, {}, 503);
 
   console.log(JSON.stringify({
     service: "patchpilot-worker",
-    mode: queueEnabled() ? "redis-queue" : "local-inline",
+    mode: redisMode ? "redis-queue" : "local-inline",
     hydratedFromPostgres: hydrated,
     postgres: await postgresStatus(),
-    queue: await queueStatus(),
-    message: queueEnabled()
-      ? "Redis durable queue mode. Processing jobs + repeatable watch schedule."
+    queue,
+    message: redisMode
+      ? "Redis durable queue selected."
       : "Local inline mode is ready. API-triggered scans execute through the shared service.",
     integrations: integrationHealth()
   }, null, 2));
@@ -35,7 +38,7 @@ async function main() {
     return;
   }
 
-  if (queueEnabled()) {
+  if (redisMode) {
     worker = await startQueueWorker({
       scan: (projectId) => service.scanProject(projectId),
       scanAll: () => service.scanAll(),

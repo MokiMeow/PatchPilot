@@ -3,14 +3,14 @@ import { getEnv } from "./env";
 import { PatchPilotError } from "./errors";
 
 /**
- * Durable job queue + scheduler backed by Redis/BullMQ (opt-in). Enabled only
- * when PATCHPILOT_QUEUE_MODE=redis AND REDIS_URL is set; otherwise PatchPilot
- * uses its existing inline execution (default), so tests/demos are unaffected.
+ * Durable job queue + scheduler backed by Redis/BullMQ (opt-in). Selecting
+ * PATCHPILOT_QUEUE_MODE=redis requires a valid REDIS_URL. Inline is the default.
  *
  * The queue survives process restarts (jobs + repeatable watch schedule live in
  * Redis), which is the durable-scheduler the file-only inline mode lacked.
  */
 export const QUEUE_NAME = "patchpilot";
+const QUEUE_READY_TIMEOUT_MS = 10_000;
 
 export type QueueJob =
   | { type: "ping" }
@@ -20,12 +20,16 @@ export type QueueJob =
   | { type: "watch-cycle" };
 
 export function queueEnabled(): boolean {
-  return getEnv("PATCHPILOT_QUEUE_MODE") === "redis" && Boolean(getEnv("REDIS_URL"));
+  return getEnv("PATCHPILOT_QUEUE_MODE") === "redis";
 }
 
 function connection(): RedisOptions {
+  const configured = getEnv("REDIS_URL");
+  if (!configured) {
+    throw new PatchPilotError("queue_url_missing", "Redis queue mode requires REDIS_URL.");
+  }
   try {
-    const url = new URL(getEnv("REDIS_URL") ?? "");
+    const url = new URL(configured);
     if ((url.protocol === "redis:" || url.protocol === "rediss:") &&
         url.hostname && url.port !== "0" && !url.search && !url.hash &&
         /^(?:\/\d*)?$/.test(url.pathname) &&
@@ -42,6 +46,20 @@ function connection(): RedisOptions {
   throw new PatchPilotError("queue_url_invalid", "REDIS_URL must be a redis:// or rediss:// URL with an optional database number and no query or fragment.", {}, 400);
 }
 
+async function waitForQueueReadiness<T>(operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new PatchPilotError(
+      "queue_readiness_timeout", "Redis queue readiness timed out. Check the connection.", {}, 503
+    )), QUEUE_READY_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([operation, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // bullmq is imported lazily so the dependency never loads on the default path.
 async function bull() {
   return import("bullmq");
@@ -53,7 +71,9 @@ async function getQueue() {
   if (queueInstance) return queueInstance;
   const { Queue } = await bull();
   if (queueInstance) return queueInstance;
-  const queue = new Queue<QueueJob>(QUEUE_NAME, { connection: connection() });
+  const queue = new Queue<QueueJob>(QUEUE_NAME, {
+    connection: { ...connection(), commandTimeout: QUEUE_READY_TIMEOUT_MS }
+  });
   queue.on("error", () => console.warn("[patchpilot] Redis queue connection failed."));
   queueInstance = queue;
   return queue;
@@ -82,7 +102,8 @@ export async function queueStatus(): Promise<{ enabled: boolean; counts?: Record
   if (!queueEnabled()) return { enabled: false, message: "Inline mode (set PATCHPILOT_QUEUE_MODE=redis + REDIS_URL for the durable queue)." };
   try {
     const queue = await getQueue();
-    return { enabled: true, counts: await queue.getJobCounts(), message: "Redis queue reachable." };
+    const counts = await waitForQueueReadiness(queue.getJobCounts());
+    return { enabled: true, counts, message: "Redis queue reachable." };
   } catch (error) {
     return {
       enabled: true,
@@ -122,5 +143,12 @@ export async function startQueueWorker(processors: QueueProcessors) {
     { connection: connection() }
   );
   worker.on("error", () => console.warn("[patchpilot] Redis worker connection failed."));
+  try {
+    await waitForQueueReadiness(worker.waitUntilReady());
+  } catch (error) {
+    await worker.close(true).catch(() => console.warn("[patchpilot] Redis worker cleanup failed."));
+    if (error instanceof PatchPilotError) throw error;
+    throw new PatchPilotError("queue_worker_unavailable", "Redis queue worker could not connect.", {}, 503);
+  }
   return worker;
 }

@@ -27,7 +27,6 @@ async function main() {
       remediate: async () => undefined,
       watchCycle: async () => undefined
     });
-    await Promise.race([worker.waitUntilReady(), deadline]);
     completed = on(worker, "completed", { signal });
     stage = "ping enqueue";
     const jobId = await Promise.race([enqueue({ type: "ping" }), deadline]);

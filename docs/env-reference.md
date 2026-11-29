@@ -125,6 +125,10 @@ The producer and worker use the same endpoint, authentication, TLS scheme,
 and optional logical database. Accepted URLs start with `redis://` or
 `rediss://` and can include an ACL username, a URL-encoded password, a port
 and a numeric database path. Query and fragment options are rejected.
+The worker exits with an error if Redis mode is selected and no valid URL
+is configured, or if the producer or worker cannot become ready within its
+ten-second check. Without an explicit mode, the worker uses inline mode.
+Once started, the Redis worker retains its normal reconnect behavior.
 Use `pnpm verify:queue` against a disposable queue to confirm completion
 of a specific ping.
 
