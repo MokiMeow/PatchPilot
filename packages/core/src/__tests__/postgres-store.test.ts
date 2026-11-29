@@ -3,10 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const driver = vi.hoisted(() => ({ query: vi.fn(), end: vi.fn() }));
+const driver = vi.hoisted(() => ({ query: vi.fn(), on: vi.fn(), end: vi.fn() }));
 vi.mock("pg", () => ({
   Pool: class {
     query = driver.query;
+    on = driver.on;
     end = driver.end;
   },
 }));
@@ -23,6 +24,7 @@ afterEach(() => {
 beforeEach(() => {
   vi.resetModules();
   driver.query.mockReset();
+  driver.on.mockReset();
   driver.end.mockReset().mockResolvedValue(undefined);
 });
 
@@ -104,5 +106,32 @@ describe("Postgres mirror ordering", () => {
     expect(restartedDb.read()).toEqual(db.read());
     expect(readFileSync(file, "utf8")).not.toContain("_patchpilotMirrorRevision");
     expect(driver.query.mock.calls.filter(([sql]) => sql.startsWith("INSERT"))).toHaveLength(1);
+  });
+
+  it("handles idle pool errors and drains a queued write before closing", async () => {
+    const { emptyState } = await import("../database");
+    const { closePostgresStore, saveStateToPostgres } = await import("../postgresStore");
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const writeAllowed = new Promise<void>((resolve) => { release = resolve; });
+    driver.query.mockImplementation(async (sql: string) => {
+      if (sql.startsWith("INSERT")) { entered(); await writeAllowed; }
+      return { rows: [] };
+    });
+    const reported = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const saving = saveStateToPostgres(emptyState());
+    await started;
+    const handler = driver.on.mock.calls.find(([event]) => event === "error")?.[1];
+    expect(typeof handler).toBe("function");
+    handler(new Error("fixture idle disconnect"));
+    expect(reported).toHaveBeenCalledWith(expect.stringContaining("fixture idle disconnect"));
+
+    const closing = closePostgresStore();
+    expect(closePostgresStore()).toBe(closing);
+    expect(driver.end).not.toHaveBeenCalled();
+    release();
+    await Promise.all([saving, closing]);
+    expect(driver.end).toHaveBeenCalledOnce();
   });
 });

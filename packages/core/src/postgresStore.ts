@@ -18,16 +18,26 @@ export function postgresEnabled(): boolean {
 }
 
 // pg is imported lazily so the dependency is never loaded on the default path.
-type PgPool = { query: (text: string, params?: unknown[]) => Promise<{ rows: Array<{ doc: MirroredSnapshot }> }>; end: () => Promise<void> };
+type PgPool = {
+  query: (text: string, params?: unknown[]) => Promise<{ rows: Array<{ doc: MirroredSnapshot }> }>;
+  on: (event: "error", handler: (error: Error) => void) => void;
+  end: () => Promise<void>;
+};
 let poolPromise: Promise<PgPool> | undefined;
 let writeQueue = Promise.resolve();
 let latestWrite: Promise<void> | undefined;
+let closing: Promise<void> | undefined;
 
 async function getPool(): Promise<PgPool> {
   if (!poolPromise) {
     const pending = (async () => {
       const { Pool } = await import("pg");
       const pool = new Pool({ connectionString: getEnv("DATABASE_URL"), max: 4, connectionTimeoutMillis: 5000 }) as unknown as PgPool;
+      pool.on("error", (error) => {
+        // The driver removes the failed idle client. The next query can
+        // establish a new connection instead of ending the local process.
+        console.error(`[patchpilot] postgres idle connection failed: ${redact(error.message)}`);
+      });
       try {
         await pool.query("CREATE TABLE IF NOT EXISTS patchpilot_state (id INT PRIMARY KEY, doc JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())");
         return pool;
@@ -63,6 +73,24 @@ export async function loadStateFromPostgres(): Promise<MirroredSnapshot | undefi
   const pool = await getPool();
   const result = await pool.query("SELECT doc FROM patchpilot_state WHERE id = 1");
   return result.rows[0]?.doc;
+}
+
+/** Close after the caller has stopped issuing local writes. */
+export function closePostgresStore(): Promise<void> {
+  if (closing) return closing;
+  const pending = (async () => {
+    const [write] = await Promise.allSettled([latestWrite]);
+    const active = poolPromise;
+    poolPromise = undefined;
+    const pool = await active?.catch(() => undefined);
+    const [end] = await Promise.allSettled([pool?.end()]);
+    if (write.status === "rejected") throw write.reason;
+    if (end.status === "rejected") throw end.reason;
+  })();
+  closing = pending;
+  const reset = () => { if (closing === pending) closing = undefined; };
+  void pending.then(reset, reset);
+  return pending;
 }
 
 export async function postgresStatus(): Promise<{ ok: boolean; hasState: boolean; message: string }> {

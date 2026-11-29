@@ -36,6 +36,11 @@ check the restored inventory and receipts before resuming work. The architecture
 supports one writer. The mirror cannot recover pending changes if the only local
 copy is lost before they reach Postgres.
 
+The worker waits for its queued Postgres mirror writes on a graceful stop and
+reports an error if its last snapshot did not commit. A lost idle connection
+is logged, and the next store operation can reconnect. Abrupt termination
+still relies on the local revision check at the next startup.
+
 Data flow:
 
 1. Add project.
