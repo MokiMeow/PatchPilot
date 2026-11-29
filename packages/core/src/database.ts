@@ -63,6 +63,15 @@ function normalizeState(state: unknown): PatchPilotState {
   return { ...defaults, ...state } as PatchPilotState;
 }
 
+function normalizeSnapshot(state: unknown): MirroredSnapshot {
+  const snapshot: MirroredSnapshot = normalizeState(state);
+  const revision = snapshot._patchpilotMirrorRevision;
+  if (revision !== undefined && (typeof revision !== "string" || !revision)) {
+    throw new PatchPilotError("database_invalid", "The PatchPilot mirror revision has an invalid format.", {}, 500);
+  }
+  return snapshot;
+}
+
 export class JsonDatabase {
   constructor(private filePath = dataFilePath()) {}
 
@@ -85,12 +94,7 @@ export class JsonDatabase {
     } catch {
       throw new PatchPilotError("database_invalid", "The PatchPilot state file contains invalid JSON.", {}, 500);
     }
-    const snapshot: MirroredSnapshot = normalizeState(state);
-    if (snapshot._patchpilotMirrorRevision !== undefined &&
-        (typeof snapshot._patchpilotMirrorRevision !== "string" || !snapshot._patchpilotMirrorRevision)) {
-      throw new PatchPilotError("database_invalid", "The PatchPilot mirror revision has an invalid format.", {}, 500);
-    }
-    return snapshot;
+    return normalizeSnapshot(state);
   }
 
   write(state: PatchPilotState): PatchPilotState {
@@ -117,8 +121,7 @@ export class JsonDatabase {
       );
     }
     if (!input) return false;
-    const { _patchpilotMirrorRevision: _revision, ...state } = normalizeState(input) as MirroredSnapshot;
-    this.persistSnapshot(state);
+    this.persistSnapshot(normalizeSnapshot(input));
     return true;
   }
 

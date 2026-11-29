@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -104,8 +104,51 @@ describe("Postgres mirror ordering", () => {
     remote = intended;
     await expect(restarted.hydrateFromPostgres(restartedDb)).resolves.toBe(true);
     expect(restartedDb.read()).toEqual(db.read());
-    expect(readFileSync(file, "utf8")).not.toContain("_patchpilotMirrorRevision");
+    expect(JSON.parse(readFileSync(file, "utf8"))._patchpilotMirrorRevision)
+      .toBe(JSON.parse(committed)._patchpilotMirrorRevision);
     expect(driver.query.mock.calls.filter(([sql]) => sql.startsWith("INSERT"))).toHaveLength(1);
+  });
+
+  it("keeps the acknowledged revision across a successful hydrate and rejects a later stale restore", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pp-mirror-recovery-"));
+    roots.push(root);
+    const file = join(root, "state.json");
+    const first = await import("../database");
+    const newer = {
+      ...first.emptyState(),
+      _patchpilotMirrorRevision: "revision-newer",
+      settings: { scannerToggles: { newer: true } },
+    };
+    let remote: import("../postgresStore").MirroredSnapshot = newer;
+    driver.query.mockImplementation(async (sql: string) => ({ rows: sql.startsWith("SELECT") ? [{ doc: remote }] : [] }));
+    expect(await first.hydrateFromPostgres(new first.JsonDatabase(file))).toBe(true);
+    const exactBytes = readFileSync(file, "utf8");
+
+    vi.resetModules();
+    const second = await import("../database");
+    const restarted = new second.JsonDatabase(file);
+    remote = {
+      ...newer,
+      _patchpilotMirrorRevision: "revision-older",
+      settings: { scannerToggles: { older: true } },
+    };
+    await expect(second.hydrateFromPostgres(restarted)).rejects.toMatchObject({ code: "database_mirror_diverged" });
+    expect(readFileSync(file, "utf8")).toBe(exactBytes);
+    expect(restarted.read().settings).toEqual(newer.settings);
+    expect(driver.query.mock.calls.some(([sql]) => sql.startsWith("INSERT"))).toBe(false);
+  });
+
+  it("refuses an invalid revision without replacing a legacy local snapshot", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pp-mirror-invalid-revision-"));
+    roots.push(root);
+    const file = join(root, "state.json");
+    const { emptyState, hydrateFromPostgres, JsonDatabase } = await import("../database");
+    writeFileSync(file, "{}");
+    driver.query.mockImplementation(async (sql: string) => ({
+      rows: sql.startsWith("SELECT") ? [{ doc: { ...emptyState(), _patchpilotMirrorRevision: 7 } }] : [],
+    }));
+    await expect(hydrateFromPostgres(new JsonDatabase(file))).rejects.toMatchObject({ code: "database_invalid" });
+    expect(readFileSync(file, "utf8")).toBe("{}");
   });
 
   it("handles idle pool errors and drains a queued write before closing", async () => {
