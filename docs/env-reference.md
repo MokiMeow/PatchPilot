@@ -132,5 +132,22 @@ Once started, the Redis worker retains its normal reconnect behavior.
 Use `pnpm verify:queue` against a disposable queue to confirm completion
 of a specific ping.
 
+From a clean review checkout with Node.js 24 and pnpm 10.33.0, run the
+following PowerShell commands after starting a disposable Redis or Valkey
+instance on loopback port 6379. This example assumes the instance accepts
+local connections without credentials. For ACL authentication, set its
+matching `REDIS_URL` instead.
+
+```powershell
+pnpm install --frozen-lockfile --ignore-scripts
+$env:PATCHPILOT_QUEUE_MODE = 'redis'
+$env:REDIS_URL = 'redis://127.0.0.1:6379/7'
+pnpm verify:queue
+```
+
+Expected output includes `ok: true`, the job ID, and the queue counts for
+that logical database. Run this against a disposable instance because the
+smoke check adds a ping job.
+
 Scanner health and scan selection use `PATCHPILOT_SCANNER_OSV_SCANNER_PATH`
 when set. Health checks look for an executable file without running it.

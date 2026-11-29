@@ -6,14 +6,19 @@ folder (npm + PyPI) against the real OSV database and tags each finding with the
 
 ## Usage
 
+The published `patchpilot-cli@0.1.3` package declares Node.js 18 or later.
+The current source bundle and workspace checks were verified on Node.js 24.
+
 ```bash
 # Published on npm, run from anywhere
 npx patchpilot-cli scan ./my-app
 npx patchpilot-cli scan . --fail-on high
 npx patchpilot-cli scan . --json > findings.json
 
-# From this monorepo
-pnpm scan:cli /absolute/path/to/project
+# From this monorepo, using Node.js 24 and pnpm 10.33.0
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm cli:bundle
+node apps/cli/dist/index.js --help
 ```
 
 Options:
@@ -40,9 +45,11 @@ The published `bin` is a single bundled file at `dist/index.js` (core is bundled
 in, so the package has no runtime workspace dependency):
 
 ```bash
-pnpm cli:bundle           # → apps/cli/dist/index.js (esbuild, ESM, node18+)
-node apps/cli/dist/index.js scan ./my-app   # verify
+pnpm cli:bundle
+node apps/cli/dist/index.js --help
 ```
+
+The help check runs offline. A scan queries advisory sources.
 
 ## Publishing a new version
 
