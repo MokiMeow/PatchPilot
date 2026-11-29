@@ -253,12 +253,20 @@ function spawnCodex(args: string[], options: { input?: string; timeoutMs: number
     let stdout = "";
     let stderr = "";
     const child = spawn(invocation.command, invocation.args, { env: codexChildEnv() });
+    let stdinError: NodeJS.ErrnoException | undefined;
+    let inputPending = options.input !== undefined && child.stdin !== null;
+    let exitStatus: number | undefined;
     const timer = setTimeout(() => { timedOut = true; killProcessTree(child.pid); }, options.timeoutMs);
     const finish = (rawStatus: number) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      const status = timedOut ? 124 : rawStatus;
+      // A child can exit without consuming stdin. Prefer its own failure
+      // diagnostic when the pipe closed as a consequence of that exit.
+      if (stdinError && (rawStatus === 0 || stdinError.code !== "EPIPE")) {
+        stderr += `\nCodex stdin write failed: ${stdinError.message}`;
+      }
+      const status = timedOut ? 124 : rawStatus === 0 && stdinError ? 1 : rawStatus;
       resolve({
         ok: status === 0 && !timedOut,
         command: redact(invocation.command),
@@ -273,8 +281,15 @@ function spawnCodex(args: string[], options: { input?: string; timeoutMs: number
     child.stdout?.on("data", (chunk) => { stdout += chunk.toString(); });
     child.stderr?.on("data", (chunk) => { stderr += chunk.toString(); });
     child.on("error", (error) => { stderr += `\n${(error as Error).message ?? String(error)}`; finish(1); });
-    child.on("close", (code) => finish(code ?? 1));
-    if (options.input !== undefined) child.stdin?.write(options.input);
-    child.stdin?.end();
+    child.on("close", (code) => {
+      exitStatus = code ?? 1;
+      if (!inputPending) finish(exitStatus);
+    });
+    child.stdin?.on("error", (error: NodeJS.ErrnoException) => { stdinError = error; });
+    child.stdin?.end(options.input, (error?: NodeJS.ErrnoException | null) => {
+      if (error) stdinError = error;
+      inputPending = false;
+      if (exitStatus !== undefined) finish(exitStatus);
+    });
   });
 }
