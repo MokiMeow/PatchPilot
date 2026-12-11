@@ -11,6 +11,7 @@ export const dynamic = "force-dynamic";
 export default function AppLayout({ children }: { children: ReactNode }) {
   return (
     <div className="shell">
+      <a className="skip-main" href="#workspace-main">Skip to content</a>
       <aside className="side">
         <a className="brand" href="/">PatchPilot</a>
         <SideNav />
@@ -19,7 +20,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           <span>Live integrations. Anything not configured is labeled clearly, so the dashboard reflects reality.</span>
         </div>
       </aside>
-      <main className="main">
+      <main id="workspace-main" tabIndex={-1} className="main">
         <DemoBanner />
         {children}
       </main>

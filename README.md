@@ -4,6 +4,14 @@ PatchPilot is an open-source CVE and supply-chain response command center. It in
 
 Every integration runs live. Anything you haven't configured (GitHub, Telegram, Codex, OpenClaw, Vercel, Redis, or SBOM tooling) is shown honestly as `not_configured` or `unavailable`, so the dashboard always reflects reality.
 
+## Move between workspace pages
+
+Use **Find a page** in the sidebar or the magnifying glass beside the mobile
+menu. Press **Ctrl+K** or **⌘K**, type part of a page title, then use **↑** or
+**↓** and **Enter** to open it. **Esc** returns to your previous focus.
+The finder searches page names locally. Use **Tab** from the top of a page
+to skip directly to its content.
+
 ## Live demo
 
 **[trypatchpilot.vercel.app](https://trypatchpilot.vercel.app)** is a hosted
