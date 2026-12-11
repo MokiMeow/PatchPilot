@@ -37,7 +37,7 @@ export function PaginatedTable({
         <div className="table-tools">
           <label className="table-search">
             <Search size={16} aria-hidden="true" />
-            <input ref={input} type="search" aria-label={search.label} placeholder={search.label}
+            <input ref={input} type="search" aria-label={search.label} placeholder="Search all pages"
               value={query} onChange={event => {
                 setQuery(event.target.value);
                 setFilteredPage(1);

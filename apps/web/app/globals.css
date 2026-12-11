@@ -57,6 +57,8 @@ select {
 }
 
 /* ----- App shell ----- */
+.nav-toggle { display: none; }
+
 .shell {
   display: grid;
   grid-template-columns: 248px 1fr;
@@ -892,20 +894,48 @@ td:first-child .id-lg { color: var(--text); }
 
 @media (max-width: 980px) {
   .shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
   }
   .side {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
     position: static;
     height: auto;
     border-right: none;
     border-bottom: 1px solid var(--hairline);
     padding: 16px;
   }
+  .side .brand { margin: 0; }
+  .nav-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 14px;
+    min-height: 44px;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 10px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 14px;
+  }
+  .nav-toggle[aria-expanded="true"] { border-color: var(--primary); }
+  @media (scripting: enabled) {
+    .nav-toggle[aria-expanded="false"] + .nav { display: none; }
+  }
+  @media (scripting: none) {
+    .nav-toggle { display: none; }
+  }
   /* Mobile nav becomes an even 2-column grid so buttons line up cleanly
      instead of wrapping into 2/3/3/2/3 stair-stepped rows. The last item
      (Settings) spans both columns as a footer-style pill, so the orphan tail
      is intentional rather than ragged. */
   .nav {
+    grid-column: 1 / -1;
+    margin-top: 14px;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
@@ -1287,3 +1317,14 @@ td:first-child .id-lg { color: var(--text); }
 .table-search input:focus { outline: none; }
 .table-tools .pager-btn { min-height: 40px; }
 .table-tools .pager-info { width: auto; margin: 0 0 0 auto; }
+
+@media (max-width: 380px) {
+  .table-scroll td[data-label] {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    text-align: left;
+  }
+  .table-scroll td[data-label]::before { max-width: none; }
+  .table-scroll td[data-label] > span { text-align: left; }
+}

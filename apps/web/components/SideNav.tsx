@@ -1,7 +1,8 @@
 "use client";
 
+import { useRef, useState } from "react";
 import { usePathname } from "next/navigation";
-import { Activity, Bell, Boxes, CheckSquare, Eye, Gauge, GitPullRequest, Radar, ReceiptText, ScanLine, Settings, Shield, SquareStack } from "lucide-react";
+import { Menu, X, Activity, Bell, Boxes, CheckSquare, Eye, Gauge, GitPullRequest, Radar, ReceiptText, ScanLine, Settings, Shield, SquareStack } from "lucide-react";
 
 const NAV = [
   ["/dashboard", "Watch Commander", Gauge],
@@ -21,17 +22,33 @@ const NAV = [
 
 export function SideNav() {
   const pathname = usePathname();
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <nav className="nav">
-      {NAV.map(([href, label, Icon]) => {
-        const active = pathname === href || pathname.startsWith(`${href}/`);
-        return (
-          <a key={href} href={href} className={active ? "active" : undefined} aria-current={active ? "page" : undefined}>
-            <Icon size={16} />
-            {label}
-          </a>
-        );
-      })}
-    </nav>
+    <>
+      <button type="button" className="nav-toggle" ref={trigger}
+        aria-expanded={expanded} aria-controls="workspace-nav"
+        onClick={() => setExpanded(!expanded)}>
+        {expanded ? <X size={17} aria-hidden /> : <Menu size={17} aria-hidden />}
+        {expanded ? "Close" : "Menu"}
+      </button>
+      <nav id="workspace-nav" aria-label="Workspace" className="nav"
+        onKeyDown={event => {
+          if (event.key === "Escape" && expanded && trigger.current?.getClientRects().length) {
+            setExpanded(false);
+            trigger.current.focus();
+          }
+        }}>
+        {NAV.map(([href, label, Icon]) => {
+          const active = pathname === href || pathname.startsWith(`${href}/`);
+          return (
+            <a key={href} href={href} className={active ? "active" : undefined} aria-current={active ? "page" : undefined}>
+              <Icon size={16} />
+              {label}
+            </a>
+          );
+        })}
+      </nav>
+    </>
   );
 }
