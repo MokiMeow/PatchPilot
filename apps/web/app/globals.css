@@ -1249,3 +1249,41 @@ td:first-child .id-lg { color: var(--text); }
 .empty-cell strong { display: block; color: var(--text); font-size: 14px; margin-bottom: 6px; }
 .empty-cell span { display: block; color: var(--muted); font-size: 13px; line-height: 1.55; max-width: 60ch; margin-bottom: 12px; }
 .empty-cell code { font-family: var(--mono); font-size: 12px; color: var(--body); }
+
+.table-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 16px;
+}
+.table-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1 1 18rem;
+  min-width: 0;
+  max-width: 30rem;
+  padding: 0 12px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 10px;
+}
+.table-search:focus-within {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.table-search input {
+  width: 100%;
+  min-width: 0;
+  padding: 11px 0;
+  background: transparent;
+  border: 0;
+  color: var(--body);
+  font: inherit;
+  font-size: 14px;
+}
+.table-search input:focus { outline: none; }
+.table-tools .pager-btn { min-height: 40px; }
+.table-tools .pager-info { width: auto; margin: 0 0 0 auto; }

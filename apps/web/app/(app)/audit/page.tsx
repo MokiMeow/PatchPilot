@@ -24,6 +24,12 @@ export default function AuditPage() {
       <section className="panel" style={{ marginTop: 24 }}>
         <PaginatedTable
           head={<tr><th>Receipt</th><th>Action</th><th>Actor</th><th>Target</th><th>Hash</th><th>Previous</th></tr>}
+          search={{
+            label: "Search receipts, actions, actors or hashes",
+            columns: 6,
+            labels: receipts.map(r => [r.id, r.action, r.actorType, r.targetType + ":" + r.targetId,
+              r.receiptHash, r.previousReceiptHash ?? "genesis"].join(" "))
+          }}
           rows={rows}
           pageSize={12}
           empty={<tr><td colSpan={6} className="muted">No audit receipts yet.</td></tr>}
