@@ -12,6 +12,19 @@ menu. Press **Ctrl+K** or **⌘K**, type part of a page title, then use **↑** 
 The finder searches page names locally. Use **Tab** from the top of a page
 to skip directly to its content.
 
+## Read a receipt or approval
+
+In **Audit Receipts** or **Approvals**, search across all pages by typing
+one or more words. Select a record ID to read the six fields in full. Each
+field has a copy button. If clipboard access is unavailable, select the value
+and copy it manually. **Esc** returns to the same record, page and search.
+The details are read-only.
+
+Only the displayed fields travel to the table. The browser keeps their full
+values for local search and renders rows for the current page. The initial
+response still grows with the number of records. Run `node --test tests/*.test.mjs`
+with Node 24 to check field selection, pagination and page matching.
+
 ## Live demo
 
 **[trypatchpilot.vercel.app](https://trypatchpilot.vercel.app)** is a hosted

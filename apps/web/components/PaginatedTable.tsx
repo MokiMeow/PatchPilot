@@ -4,22 +4,29 @@ import { Search } from "lucide-react";
 import { tablePage } from "./table-page";
 import { useRef, useState, type ReactNode } from "react";
 
-// Client-side paginated table. The server passes the header row and an array of
-// already-rendered <tr> rows (latest-first); this shows `pageSize` at a time with
-// 1 / 2 / 3 / Next controls and wraps the table in a horizontal-scroll container
-// so wide tables never get clipped on mobile.
-export function PaginatedTable({
+type TableProps = {
+  head: ReactNode;
+  pageSize?: number;
+  empty?: ReactNode;
+};
+
+export function PaginatedTable(props: TableProps & { rows: ReactNode[] }) {
+  return <PagedRows {...props} renderRow={row => row} />;
+}
+
+// Server-rendered tables pass through unchanged. Data-backed tables create
+// React elements only for the current page, after matching the full data set.
+export function PagedRows<T>({
   head,
   rows,
+  renderRow,
   pageSize = 12,
   search,
   empty
-}: {
-  head: ReactNode;
-  rows: ReactNode[];
-  pageSize?: number;
+}: TableProps & {
+  rows: T[];
+  renderRow: (row: T) => ReactNode;
   search?: { label: string; labels: string[]; columns: number };
-  empty?: ReactNode;
 }) {
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
@@ -53,7 +60,7 @@ export function PaginatedTable({
       <div className="table-scroll">
         <table>
           <thead>{head}</thead>
-          <tbody>{total ? shown : filtering && search ? (
+          <tbody>{total ? shown.map(renderRow) : filtering && search ? (
             <tr><td colSpan={search.columns} className="muted">No matches. Try fewer words or clear the search.</td></tr>
           ) : empty}</tbody>
         </table>

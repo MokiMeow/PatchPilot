@@ -80,7 +80,7 @@ function PageFinder({ pathname }: { pathname: string }) {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
           !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
-      if (!dialog.current?.open) open();
+      if (!document.querySelector("dialog[open]")) open();
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
